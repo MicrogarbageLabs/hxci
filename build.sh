@@ -40,6 +40,23 @@ build runner/bad/run_tests_bad tests/runner/r_bad.c
 build runner/sched/run_tests_sched tests/runner/r_sched.c
 build runner/check_runner tests/runner/check_runner.c
 
+# The Rust harness and its fixtures, when cargo is here.
+if command -v cargo > /dev/null 2>&1; then
+    echo "== $(cargo --version)"
+    cargo build --release --offline --manifest-path rust/Cargo.toml \
+        --target-dir "$OUT/cargo"
+    mkdir -p "$OUT/runner/rust/bad"
+    for name in run_tests_rs run_tests_rscrash run_tests_rscycle; do
+        dest="$OUT/runner/rust"
+        [ "$name" = run_tests_rscycle ] && dest="$OUT/runner/rust/bad"
+        for file in "$OUT/cargo/release/$name" "$OUT/cargo/release/$name.exe"; do
+            [ -f "$file" ] && cp "$file" "$dest/"
+        done
+    done
+else
+    echo "== cargo: not found, Rust skipped"
+fi
+
 if [ "$1" = "--no-test" ]; then
     exit 0
 fi
@@ -48,5 +65,5 @@ status=0
 echo "== harness self-test"
 (cd "$OUT" && ./check) || status=1
 echo "== runner self-test"
-(cd "$OUT/runner" && rm -rf hxci_temp cr_tmp cr_tmp_ff cr_cache cr_trim .git src deps deps3 deps4 rendezvous_*.txt && ./check_runner) || status=1
+(cd "$OUT/runner" && rm -rf hxci_temp cr_tmp cr_tmp_ff cr_cache cr_trim cr_rcache .git src deps deps3 deps4 rendezvous_*.txt && ./check_runner) || status=1
 exit $status

@@ -19,11 +19,15 @@
 #include <direct.h>
 #define CR_HXCI "..\\hxci.exe"
 #define CR_EXE ".exe"
+#define CR_RS "rust\\run_tests_rs.exe"
+#define CR_RSCYCLE "rust\\bad\\run_tests_rscycle.exe"
 #else
 #include <sys/stat.h>
 #include <sys/wait.h>
 #define CR_HXCI "../hxci"
 #define CR_EXE ""
+#define CR_RS "rust/run_tests_rs"
+#define CR_RSCYCLE "rust/bad/run_tests_rscycle"
 #endif
 
 static int cr_count;
@@ -106,6 +110,24 @@ static int cr_run2(const char *args, const char *output, const char *errors)
 static int cr_run(const char *args, const char *output)
 {
     return cr_run2(args, output, NULL);
+}
+
+/* Runs a program other than hxci; stdout and stderr to output. */
+static int cr_sh(const char *command, const char *output)
+{
+    char line[1024];
+    int status;
+
+    snprintf(line, sizeof line, "%s > %s 2>&1", command, output);
+    fflush(stdout);
+    status = system(line);
+#if defined(_WIN32)
+    return status;
+#else
+    if (status == -1 || !WIFEXITED(status))
+        return -1;
+    return WEXITSTATUS(status);
+#endif
 }
 
 static char *cr_slurp(const char *path)
@@ -947,6 +969,104 @@ static void cr_impact_cache(void)
                     "hxci: 3 tests affected by 1 changed file", NULL, NULL);
 }
 
+/*
+ * The Rust harness (rust/hxtests): the binaries on their own, then under
+ * hxci next to the C binaries. Skipped when cargo was not found.
+ */
+static void cr_rust(void)
+{
+    char *ptext;
+
+    if (!cr_exists(CR_RS))
+    {
+        printf("skipped: rust checks (no cargo)\n");
+        return;
+    }
+    cr_exit(cr_sh(CR_RS " --hxci-list", "cr_rs_list.txt"), 0,
+            "rust --hxci-list");
+    ptext = cr_slurp("cr_rs_list.txt");
+    cr_has(ptext, "{\"hxtests\":1,\"suite\":\"rs\",\"lang\":\"rust\"");
+    cr_has(ptext, "\"deps\":[\"alpha/setup\"],\"timeout_ms\":20000,");
+    cr_has(ptext, "\"slots\":2,\"lock\":\"res\",\"outputs\":false,"
+                  "\"inputs\":[\"cr_input*.txt\"]");
+    cr_has(ptext, "{\"name\":\"writes\",\"suite\":\"rs\"");
+    cr_has(ptext, "\"lock\":null,\"outputs\":true,");
+    free(ptext);
+
+    cr_exit(cr_sh(CR_RS, "cr_rs_all.txt"), 1, "rust standalone");
+    ptext = cr_slurp("cr_rs_all.txt");
+    cr_has(ptext, "hxtests: 6 passed, 4 failed, 2 blocked");
+    cr_has(ptext, "rs.rs:18: check failed: 1 + 1 == 3 [2 vs 3]");
+    cr_has(ptext, "FAIL    rs/fails (1 of 3 checks failed");
+    cr_has(ptext, "require failed: 2 == 3 [2 vs 3]");
+    cr_has(ptext, "FAIL    rs/requires (1 of 1 checks failed");
+    cr_has(ptext, "rs.rs:40: panicked: index out of bounds");
+    cr_has(ptext, "PASS    rs/caught_panic (1 check");
+    cr_has(ptext, "BLOCKED rs/uses_c_setup (alpha/setup is in another binary: "
+                  "run under hxci)");
+    cr_has(ptext, "BLOCKED rs/after_fail (rs/fails failed)");
+    cr_has(ptext, "note: hello 42");
+    cr_has(ptext, "not a declared dependency");
+    free(ptext);
+
+    cr_exit(cr_sh(CR_RS " rs/reads", "cr_rs_one.txt"), 0,
+            "rust standalone, one test");
+    ptext = cr_slurp("cr_rs_one.txt");
+    cr_has(ptext, "PASS    rs/writes");
+    cr_has(ptext, "hxtests: 2 passed, 0 failed, 0 blocked");
+    free(ptext);
+
+    cr_exit(cr_sh(CR_RS " --assert=count fails", "cr_rs_count.txt"), 1,
+            "rust --assert=count");
+    ptext = cr_slurp("cr_rs_count.txt");
+    cr_has(ptext, "FAIL    rs/fails (1 of 3 checks failed");
+    cr_lacks(ptext, "check failed");
+    free(ptext);
+
+    cr_exit(cr_sh(CR_RSCYCLE " --hxci-list", "cr_rs_cycle.txt"), 2,
+            "rust dependency cycle");
+    ptext = cr_slurp("cr_rs_cycle.txt");
+    cr_has(ptext, "dependency cycle");
+    free(ptext);
+
+    /* Under hxci: rs/uses_c_setup reads the C test's output. */
+    cr_exit(cr_run("--config rust.toml run rs/", "cr_rs_hxci.txt"), 1,
+            "hxci with C and Rust");
+    ptext = cr_slurp("cr_rs_hxci.txt");
+    cr_has(ptext, "PASS    alpha/setup");
+    cr_has(ptext, "PASS    rs/uses_c_setup");
+    cr_has(ptext, "PASS    rs/reads");
+    cr_has(ptext, "FAIL    rs/fails (1 of 3 checks failed");
+    cr_has(ptext, "rs.rs:18: check failed: 1 + 1 == 3 [2 vs 3]");
+    cr_has(ptext, "rs.rs:40: panicked: index out of bounds");
+    cr_has(ptext, "BLOCKED rs/after_fail (rs/fails failed)");
+    cr_has(ptext, "note: hello 42");
+    cr_has(ptext, "hxci: 8 passed, 4 failed, 1 blocked (");
+    free(ptext);
+
+    cr_exit(cr_run("--config rust.toml run rscrash/", "cr_rs_crash.txt"), 1,
+            "hxci, Rust test that aborts");
+    ptext = cr_slurp("cr_rs_crash.txt");
+    cr_has(ptext, "CRASH   rscrash/aborts (");
+    cr_has(ptext, "| about to abort");
+    free(ptext);
+
+    /* A Rust test's stored outputs reach its dependent from the cache. */
+    cr_run("--config rust_cache.toml --temp cr_rcache run rs/reads",
+           "cr_rs_c1.txt");
+    cr_exit(cr_run("--config rust_cache.toml --temp cr_rcache run --no-cache "
+                   "rs/writes",
+                   "cr_rs_c2.txt"),
+            0, "rust cache: store");
+    cr_exit(cr_run("--config rust_cache.toml --temp cr_rcache run rs/reads",
+                   "cr_rs_c3.txt"),
+            0, "rust cache: reuse");
+    ptext = cr_slurp("cr_rs_c3.txt");
+    cr_has(ptext, "CACHED  rs/writes");
+    cr_has(ptext, "CACHED  rs/reads");
+    free(ptext);
+}
+
 /* keep_runs = 3 in hxci.toml. */
 static void cr_retention(void)
 {
@@ -1009,6 +1129,15 @@ int main(void)
                             "[[binaries]]\n"
                             "glob = \"run_tests_beta*\"\n"
                             "depfiles = \"deps/beta/*\"\n");
+    cr_write("rust.toml", "cache = false\n"
+                          "[[binaries]]\n"
+                          "glob = \"run_tests_*\"\n"
+                          "[[binaries]]\n"
+                          "glob = \"rust/run_tests_*\"\n");
+    cr_write("rust_cache.toml", "[[binaries]]\n"
+                                "glob = \"run_tests_*\"\n"
+                                "[[binaries]]\n"
+                                "glob = \"rust/run_tests_*\"\n");
     cr_write("impact2.toml", "cache = false\n"
                              "[[binaries]]\n"
                              "glob = \"run_tests_*\"\n");
@@ -1048,6 +1177,7 @@ int main(void)
     cr_rmtree("cr_tmp_ff");
     cr_rmtree("cr_cache");
     cr_rmtree("cr_trim");
+    cr_rmtree("cr_rcache");
 
     /* Matches the glob but is not a program: discovery must skip it. */
     cr_write("run_tests_readme.txt", "not a test binary\n");
@@ -1061,6 +1191,7 @@ int main(void)
     cr_affected();
     cr_affected_git();
     cr_impact_cache();
+    cr_rust();
     cr_retention();
     printf("check_runner: %d of %d checks passed\n", cr_count - cr_failures,
            cr_count);

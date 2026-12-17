@@ -1,0 +1,11 @@
+[package]
+name = "hxtests-macros"
+description = "The #[hxtest] attribute for the hxtests crate"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+proc-macro = true

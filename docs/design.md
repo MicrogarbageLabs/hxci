@@ -180,31 +180,59 @@ their dependencies, in dependency order, in process.
 
 ### 4.2 Rust
 
-Test targets set `harness = false` and use the crate's attribute and
-main macro:
+The `hxtests` crate (`rust/hxtests`, with its attribute in
+`rust/hxtests-macros`). A test binary is any binary target (a
+`harness = false` test target, or a `[[bin]]`) that marks its tests and
+ends with `hxtests::main!()`:
 
 ```rust
-use hxtests::{hxtest, check_eq, require};
+use hxtests::{check_eq, hxtest, require};
 
-#[hxtest]
-fn net_init() { require!(net::open(hxtests::dir()).is_ok()); }
+#[hxtest(outputs)]
+fn net_init() { require!(net::open(&hxtests::dir()).is_ok()); }
 
-#[hxtest(deps = ["net_init"], timeout_ms = 5000)]
+#[hxtest(deps = ["net_init", "cfixtures/setup"], timeout_ms = 5000)]
 fn net_roundtrip() {
-    let state = hxtests::dep_dir("net_init");
-    check_eq!(net::echo(&state, 42), 42);
+    check_eq!(net::echo(&hxtests::dep_dir("net_init"), 42), 42);
 }
 
-hxtests::main!();
+hxtests::main!();                  // or hxtests::main!(suite = "net");
 ```
 
-Registration uses a `linkme` distributed slice (same idea as the C linker
-section). The fields match the C table above.
+Options are those of the C table: `deps = [..]`, `timeout_ms`, `slots`,
+`lock = ".."`, `outputs` (or `outputs = true/false`), `inputs = [..]`,
+`suite = ".."`. A test is a plain `fn name()`; async, generic or
+argument-taking functions are compile errors. Asserts: `check!`,
+`check_eq!`, `check_ne!`, `check_near!` record and carry on; the
+`require*` forms end the test. `check_eq!` takes anything `PartialEq +
+Debug` and shows both values. `note!` works like `format!`.
+`hxtests::dir()` and `hxtests::dep_dir()` return `PathBuf`s.
 
-Existing `#[test]` functions are not picked up automatically. A
-compatibility mode that wraps `cargo test -- --list` / `--exact`
-binaries (no dependencies, no asserts protocol, but process isolation and
-caching) is possible later (§14).
+Panics: a panic that escapes the test fails it, reported at the panic's
+own location as `file:line: panicked: <message>` (event kind `panic`);
+a panic the test catches itself does not. The usual panic message still
+goes to stderr. `require!` ends a test by unwinding with its own payload
+through `resume_unwind`, which bypasses the panic hook.
+
+No dependencies (the design first named `linkme`; fetching crates is a
+download, and a harness's dependencies land on every user). The
+attribute is written against `proc_macro` alone, and registration works
+like the C header's: each test gets a static node and a pointer to a
+function that links it into a lock-free list, placed in the section the
+platform runs before `main` (`.init_array` on Linux and the BSDs,
+`.CRT$XCU` on Windows, `.ctors` on Cygwin, `__mod_init_func` on Apple).
+The attribute emits `#[unsafe(link_section)]`, so the minimum Rust is
+1.82.
+
+Crashes: as in C, a fatal signal prints `CRASH   <id> (signal N)` from
+an async-signal-safe handler and the process dies of the signal
+(`std::process::abort` counts on POSIX; on Windows it is a fail-fast
+exit that hxci still reports as `CRASH`).
+
+Existing `#[test]` functions are not picked up. A compatibility mode
+that wraps `cargo test -- --list` / `--exact` binaries (no dependencies,
+no asserts protocol, but process isolation and caching) is possible
+later (§14).
 
 ### 4.3 Dependencies across binaries and languages
 
@@ -694,8 +722,21 @@ commits"), nightly scheduling, and notifications stay in the CI server.
    confirmed to fail against a build with that feature removed. Passes
    with MinGW gcc 16, MSVC 14.50, Linux gcc 15 and Cygwin gcc 13, and
    on reruns with no cleanup in between.
-5. **Rust crate**: attribute, `linkme` registry, asserts, protocol.
-   Cross-language dependencies.
+5. **Rust crate** (built 2026-12-17): `hxtests` + `hxtests-macros`,
+   no dependencies; attribute, constructor-section registry, asserts,
+   panics, protocol, standalone runner, crash line. Fixtures in
+   `rust/fixtures` (`run_tests_rs` with a test that depends on a C test
+   and reads its output, `run_tests_rscrash`, `run_tests_rscycle`);
+   `check_runner` runs 43 Rust checks when cargo is found, 266 in all.
+   Verified with Rust 1.95 from MSYS2 UCRT64 (`x86_64-pc-windows-gnu`,
+   registration through `.CRT$XCU`; run by both the gcc and MSVC builds
+   of hxci) and Rust 1.91 on Cygwin (`x86_64-pc-cygwin`, `.ctors`). Not
+   yet verified: the MSVC, Linux and Apple targets. On Windows,
+   `std::process::abort` is a fail-fast exit, not a signal: standalone
+   prints no `CRASH` line, and hxci reports `CRASH` from the exit code.
+   The C-to-Rust test caught a real difference worth knowing: C files
+   written in text mode end lines in `\r\n` on Windows, which Rust
+   reads as is.
 6. **Polish**: `graph --dot`, pin/clean, the `.gitignore` warning,
    `cargo test` compatibility wrapper.
 

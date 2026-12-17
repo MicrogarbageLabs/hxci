@@ -1,0 +1,11 @@
+[package]
+name = "hxtests"
+description = "Test harness for hxci: dependency-aware tests that also run standalone"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+hxtests-macros = { path = "../hxtests-macros", version = "0.5.0" }

@@ -1,2 +1,3 @@
 build/
 hxci_temp/
+rust/target/

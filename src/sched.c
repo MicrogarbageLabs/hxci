@@ -66,9 +66,14 @@ static char *sched_assert_text_(const hx_json *pevent)
     const char *a = hx_json_str(pevent, "a");
     const char *b = hx_json_str(pevent, "b");
 
-    hx_buf_addf(&text, "%s:%d: %s failed: %s", file ? file : "?",
-                (int)hx_json_num(pevent, "line", 0), kind ? kind : "check",
-                expr ? expr : "?");
+    /* A Rust panic's expr already says what happened. */
+    if (kind && strcmp(kind, "panic") == 0)
+        hx_buf_addf(&text, "%s:%d: %s", file ? file : "?",
+                    (int)hx_json_num(pevent, "line", 0), expr ? expr : "?");
+    else
+        hx_buf_addf(&text, "%s:%d: %s failed: %s", file ? file : "?",
+                    (int)hx_json_num(pevent, "line", 0),
+                    kind ? kind : "check", expr ? expr : "?");
     if (a)
         hx_buf_addf(&text, " [%s vs %s]", a, b ? b : "?");
     return text.data;

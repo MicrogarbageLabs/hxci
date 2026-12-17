@@ -7,6 +7,8 @@
 #
 # Output goes to build\gcc and build\msvc: hxci.exe, the harness fixtures
 # and check.exe, and runner\ with the runner fixtures and check_runner.exe.
+# When cargo is found (on PATH or in MSYS2 MinGW), the Rust harness and its
+# fixtures are built once into build\cargo and copied into each runner\rust.
 # Exit code 0 when everything built and every self-test passed.
 # build.sh is the POSIX counterpart.
 param(
@@ -53,6 +55,20 @@ function Invoke-Native([string]$exe, [string[]]$arguments)
     return $code
 }
 
+# The Rust fixtures go next to the C ones; check_runner skips its Rust
+# checks when they are missing.
+function Copy-Rust([string]$out)
+{
+    if (-not $script:rustBuilt) { return }
+    $dest = Join-Path $out 'runner\rust'
+    New-Item -ItemType Directory -Force "$dest\bad" | Out-Null
+    foreach ($name in @('run_tests_rs', 'run_tests_rscrash'))
+    {
+        Copy-Item "build\cargo\release\$name.exe" $dest -Force
+    }
+    Copy-Item 'build\cargo\release\run_tests_rscycle.exe' "$dest\bad" -Force
+}
+
 function Invoke-Checks([string]$out, [string]$label)
 {
     $ok = $true
@@ -70,7 +86,7 @@ function Invoke-Checks([string]$out, [string]$label)
     Push-Location (Join-Path $out 'runner')
     try
     {
-        foreach ($stale in @('hxci_temp', 'cr_tmp', 'cr_tmp_ff', 'cr_cache', 'cr_trim', '.git', 'src', 'deps', 'deps3', 'deps4'))
+        foreach ($stale in @('hxci_temp', 'cr_tmp', 'cr_tmp_ff', 'cr_cache', 'cr_trim', 'cr_rcache', '.git', 'src', 'deps', 'deps3', 'deps4'))
         {
             if (Test-Path $stale) { Remove-Item $stale -Recurse -Force }
         }
@@ -87,6 +103,43 @@ function Invoke-Checks([string]$out, [string]$label)
 Push-Location $root
 try
 {
+    # cargo on PATH, else MSYS2's (UCRT64 or MinGW64). An MSYS2 cargo links
+    # with the gcc of its own environment, so that bin directory goes first
+    # on PATH for the build only, and the C builds below keep their gcc.
+    $script:rustBuilt = $false
+    $cargo = (Get-Command cargo -ErrorAction SilentlyContinue).Source
+    $cargoBin = $null
+    foreach ($msys in @('C:\msys64\ucrt64\bin', 'C:\msys64\mingw64\bin'))
+    {
+        if (-not $cargo -and (Test-Path "$msys\cargo.exe"))
+        {
+            $cargo = "$msys\cargo.exe"
+            $cargoBin = $msys
+        }
+    }
+    if ($cargo)
+    {
+        $savedPath = $env:PATH
+        if ($cargoBin) { $env:PATH = "$cargoBin;" + $env:PATH }
+        try
+        {
+            Write-Host "== $(& $cargo --version)"
+            $code = Invoke-Native $cargo @('build', '--release', '--offline',
+                                            '--manifest-path', 'rust\Cargo.toml',
+                                            '--target-dir', 'build\cargo')
+        }
+        finally
+        {
+            $env:PATH = $savedPath
+        }
+        if ($code -ne 0) { throw 'cargo build failed' }
+        $script:rustBuilt = $true
+    }
+    else
+    {
+        Write-Host '== cargo: not found, Rust skipped'
+    }
+
     if (-not $NoGcc)
     {
         $gcc = (Get-Command gcc -ErrorAction SilentlyContinue).Source
@@ -107,6 +160,7 @@ try
                 $code = Invoke-Native $gcc ($flags + $targets[$name])
                 if ($code -ne 0) { throw "gcc failed on $name" }
             }
+            Copy-Rust $out
             if (-not $NoTest -and -not (Invoke-Checks $out 'gcc')) { $failed = $true }
             $built++
         }
@@ -153,6 +207,7 @@ try
             Set-Content -Path $bat -Value $lines -Encoding ascii
             $code = Invoke-Native 'cmd.exe' @('/c', $bat)
             if ($code -ne 0) { throw 'msvc build failed' }
+            Copy-Rust $out
             if (-not $NoTest -and -not (Invoke-Checks $out 'msvc')) { $failed = $true }
             $built++
         }

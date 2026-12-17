@@ -1,0 +1,22 @@
+[package]
+name = "hxtests-fixtures"
+description = "Test binaries for hxci's own self-tests"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+hxtests = { path = "../hxtests" }
+
+[[bin]]
+name = "run_tests_rs"
+path = "src/rs.rs"
+
+[[bin]]
+name = "run_tests_rscrash"
+path = "src/rscrash.rs"
+
+[[bin]]
+name = "run_tests_rscycle"
+path = "src/rscycle.rs"
