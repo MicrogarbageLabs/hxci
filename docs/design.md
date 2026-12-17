@@ -1,0 +1,721 @@
+# hxci — design
+
+Status: draft, 2026-12-17. Milestones 1 (C harness, `include/hxtests.h`)
+and 2 (runner core, `src/`) built, with self-tests in `tests/harness/` and
+`tests/runner/`; `build.ps1` (Windows) and `build.sh` (POSIX) build and
+run them.
+
+Runner source layout: `plat.h` is the only OS interface (threads,
+processes, files, time), implemented by `plat_win32.c` and
+`plat_posix.c`; `util`, `json`, `config` (hxci.toml), `glob`, `graph`
+(discovery, linking, selection), `runs` (run directories, retention),
+`sched` (scheduler) and `main` (command line) are plain C99.
+
+Language baseline: **C99** (MSVC in its default C mode, 2015 or later). C11
+`<threads.h>` is not used because not every C library has it (MSYS2 MinGW
+does not). Platform differences live in small `#if defined(_WIN32)` blocks:
+debugger detection, mkdir and a clock in the harness; threads and child
+processes in the runner.
+
+hxci runs unit tests for C and Rust as one dependency-aware graph. Each
+test can name the tests it depends on. hxci runs any selection of tests
+together with just the dependencies they need, runs independent tests in
+parallel, and skips tests whose inputs have not changed since they last
+passed. The same test sources still build and run on their own under a
+debugger in an IDE, with no runner involved.
+
+hxci is a test runner, not a CI server. A CI server (or a nightly script)
+calls `hxci`; scheduling, commit batching, and nightly-vs-on-demand
+policy are the caller's job.
+
+---
+
+## 1. Goals and non-goals
+
+Goals:
+
+- **Minimal hooks.** A test file includes one header (C) or uses one
+  attribute (Rust). There is no generated code, and the build system
+  needs no plugin.
+- **Test dependencies.** A test declares the tests it depends on. Running
+  one test runs its transitive dependencies first and nothing else.
+- **Debugger-first.** A test binary runs standalone, in process, single
+  threaded. A failed assert breaks into an attached debugger.
+- **Parallel.** `-j N` workers fed by a ready queue (§7).
+- **Isolation.** Under hxci each test runs as its own child process, so a
+  crash or hang fails that test only.
+- **Incremental.** Impact analysis ("which tests does this change
+  affect?") and a result cache ("this test already passed with these
+  exact inputs").
+- **One protocol, any language.** hxci talks to test binaries through a
+  small command-line and JSON-lines protocol (§5). C and Rust each
+  implement it in their harness, and others can too.
+- **Build-system agnostic.** hxci reads the compiler's own dependency
+  files and a small config file. It never drives the build.
+
+Non-goals:
+
+- Building code. The caller builds the test binaries, then runs hxci.
+- Scheduling, commit batching, notifications, dashboards (CI server).
+- Mocking and fixtures beyond test dependencies and output directories.
+- Benchmarks (maybe later; see §14).
+
+---
+
+## 2. Terms
+
+| Term | Meaning |
+|---|---|
+| test binary | An executable that contains registered tests and speaks the protocol. Conventionally `run_tests` (or `run_tests_<suite>`). |
+| suite | A namespace for test names, by default one per binary. |
+| test id | `suite/name`, unique across everything hxci runs. |
+| test graph | The tests plus their declared dependencies. Must be acyclic. |
+| impact graph | Source files → test binaries, built from compiler dependency files. |
+| run | One `hxci run` invocation; owns one run directory. |
+| blocked | A test that did not run because one of its dependencies failed, was blocked, or timed out. |
+
+---
+
+## 3. Architecture
+
+```
+  test sources ──build (yours)──▶ run_tests binaries ◀──protocol──▶ hxci
+                                         ▲                            │
+  compiler .d files ─────────────────────┼────────── impact graph ◀───┤
+                                         │                            │
+                                   hxci_temp/ ◀── runs, logs, cache ──┘
+```
+
+Three parts:
+
+1. **Harness libraries**: `hxtests.h` (C, header-only) and the `hxtests`
+   crate (Rust). They register tests, implement the asserts, and speak
+   the protocol.
+2. **The protocol** (§5): how hxci lists tests and runs one, and how the
+   test reports back.
+3. **The `hxci` runner**: discovers binaries, builds both graphs,
+   schedules, isolates, caches, and reports.
+
+---
+
+## 4. Declaring tests
+
+### 4.1 C
+
+```c
+#include "hxtests.h"
+
+HXTEST(net_init)
+{
+    HXREQUIRE(net_open(hxtests_dir()) == 0);
+}
+
+HXTEST(net_roundtrip, .deps = { "net_init" }, .timeout_ms = 5000)
+{
+    const char *state = hxtests_dep_dir("net_init");
+
+    HXCHECK_EQ_INT(net_echo(state, 42), 42);
+}
+
+HXTEST(mixer_stress, .slots = 4, .lock = "audio")
+{
+    ...
+}
+
+HXTESTS_MAIN()
+```
+
+`HXTEST(name, ...)` defines the test function and a static
+`hxtests_def` record, plus a function that runs before `main` and adds the
+record to a list. Tests register themselves without a central list:
+
+- GCC/Clang (any target, including MinGW): `__attribute__((constructor))`.
+- MSVC / clang-cl: a function pointer in `.CRT$XCU`, the section the CRT
+  walks for initializers, kept alive under `/OPT:REF` by a
+  `/include:` linker directive. Because that pointer is an external
+  symbol, two tests with the same name in one binary fail at link time
+  on MSVC; GCC/Clang builds catch the same mistake in `hxtests_init`.
+
+(Linker sections with `__start_`/`__stop_` symbols were the first plan.
+Constructors need no per-object-format code and do the same job.)
+
+Tests run in source order: sorted by file, then line.
+
+`#define HXTESTS_IMPLEMENTATION` in exactly one file of each binary pulls
+in the implementation; `HXTESTS_SUITE` there sets the suite, otherwise it
+is the executable name without `.exe` and a leading `run_tests_`.
+
+Asserts: `HXCHECK`, `HXCHECK_EQ_INT`, `_NE_INT`, `_EQ_UINT`, `_EQ_STR`,
+`_EQ_MEM`, `_NEAR`, and the same set as `HXREQUIRE*`. `hxtests_note(fmt,
+...)` reports free-form text.
+
+Record fields (all optional except name and function):
+
+| Field | Default | Meaning |
+|---|---|---|
+| `.deps` | none | Test ids this test depends on. A bare name means the same suite. |
+| `.timeout_ms` | 60000 | Killed and marked `timeout` after this long. |
+| `.slots` | 1 | Number of `-j` workers this test takes (for multithreaded tests). |
+| `.lock` | none | Named exclusive resource; at most one holder runs at a time. |
+| `.outputs` | false | Other tests read this test's output directory; the result cache keeps it (§10). |
+| `.inputs` | none | Extra data files (globs, relative to the `hxci.toml` directory) that feed the result cache key and `affected`. |
+| `.suite` | binary's | Overrides the suite name. |
+
+`HXTESTS_MAIN()` expands to a `main` that calls the two public entry
+points. A project with its own `main` calls them directly:
+
+```c
+int main(int argc, char **argv)
+{
+    hxtests_init(argc, argv);
+    return hxtests_run();
+}
+```
+
+`hxtests_init` parses the protocol options (§5) and checks the registry:
+duplicate names, unknown dependencies, and cycles are reported here so a
+broken graph fails fast even without hxci. `hxtests_run` runs what
+was asked: one test under hxci, or (standalone) the requested tests and
+their dependencies, in dependency order, in process.
+
+### 4.2 Rust
+
+Test targets set `harness = false` and use the crate's attribute and
+main macro:
+
+```rust
+use hxtests::{hxtest, check_eq, require};
+
+#[hxtest]
+fn net_init() { require!(net::open(hxtests::dir()).is_ok()); }
+
+#[hxtest(deps = ["net_init"], timeout_ms = 5000)]
+fn net_roundtrip() {
+    let state = hxtests::dep_dir("net_init");
+    check_eq!(net::echo(&state, 42), 42);
+}
+
+hxtests::main!();
+```
+
+Registration uses a `linkme` distributed slice (same idea as the C linker
+section). The fields match the C table above.
+
+Existing `#[test]` functions are not picked up automatically. A
+compatibility mode that wraps `cargo test -- --list` / `--exact`
+binaries (no dependencies, no asserts protocol, but process isolation and
+caching) is possible later (§14).
+
+### 4.3 Dependencies across binaries and languages
+
+Because hxci owns the graph, a dependency may name a test in another
+binary, for example a Rust test that depends on a C fixture:
+`deps = ["cfixtures/net_init"]`. Standalone, a binary can only run
+dependencies it contains itself. A dependency it doesn't contain is
+reported as `missing dependency (run under hxci)` and the test is
+blocked.
+
+---
+
+## 5. Test binary protocol
+
+Every test binary accepts:
+
+| Invocation | Behaviour |
+|---|---|
+| `run_tests --hxci-list` | Print the registry as one JSON document to stdout and exit 0. Runs no tests. |
+| `run_tests --hxci-run <id>` | Run exactly one test, no dependencies, and exit. Used by hxci. |
+| `run_tests [id ...]` | Standalone: run the named tests (all if none) plus their in-binary dependencies, in process, in order. |
+| `run_tests --list` | Human-readable list. |
+| `--assert=<mode>` | Assert mode (§6). |
+
+`--hxci-list` output:
+
+```json
+{"hxtests":1,"suite":"net","lang":"c","tests":[
+  {"name":"net_init","file":"tests/net.c","line":3,"deps":[],
+   "timeout_ms":60000,"slots":1,"lock":null,"outputs":true,"inputs":[]},
+  {"name":"net_roundtrip","file":"tests/net.c","line":8,
+   "deps":["net/net_init"],"timeout_ms":5000,"slots":1,"lock":null,
+   "outputs":false,"inputs":[]}]}
+```
+
+Under `--hxci-run`, hxci sets these environment variables:
+
+| Variable | Meaning |
+|---|---|
+| `HXCI_TEST_DIR` | This test's output directory, created empty. |
+| `HXCI_DEP_DIR_<suite>__<name>` | One per dependency: that test's output directory (read-only by convention). |
+| `HXCI_EVENTS` | Path of the events file the harness appends to. |
+| `HXCI_ASSERT` | Assert mode. |
+
+Test stdout and stderr are the test's own output; hxci captures them to
+`log.txt`. Structured reporting goes to the events file as JSON lines,
+so `printf` from the code under test can never corrupt it:
+
+```json
+{"ev":"assert","kind":"check","file":"tests/net.c","line":11,"expr":"net_echo(state, 42) == 42","a":"41","b":"42","msg":null}
+{"ev":"note","msg":"retrying with IPv4"}
+{"ev":"end","status":"fail","checks":3,"failed":1}
+```
+
+Standalone output (one line per test, failures printed above their line):
+
+```
+tests/net.c:11: check failed: net_echo(state, 42) == 42 [41 vs 42]
+FAIL    net/net_roundtrip (1 of 3 checks failed, 2 ms)
+BLOCKED net/net_reconnect (net/net_roundtrip failed)
+BLOCKED net/uses_fixture (cfixtures/net_init is in another binary: run under hxci)
+hxtests: 4 passed, 1 failed, 2 blocked
+```
+
+Standalone, `hxtests_dir()` is `hxci_temp/standalone/<suite>/<name>`
+relative to the working directory. It is created if missing and reused,
+not emptied, between standalone runs. `hxtests_dep_dir` points at the
+dependency's standalone directory. A crash prints
+`CRASH   <id> (signal N)` and the process dies with the signal.
+
+Exit codes: `0` pass, `1` fail, `2` harness/usage error. A missing `end`
+event, any other exit code, or death by signal / exception is reported
+as `crash` with the code or signal recorded. hxci kills the process tree
+on timeout (POSIX: process group; Windows: job object).
+
+---
+
+## 6. Asserts
+
+Two families:
+
+- `HXCHECK*`: records the failure and continues; the test fails at the
+  end.
+- `HXREQUIRE*`: records the failure and stops the test (C: `longjmp`
+  out of the test body in process, `exit(1)` under `--hxci-run`; Rust:
+  panic).
+
+Typed forms (`HXCHECK_EQ_INT`, `_EQ_STR`, `_EQ_MEM`, `_NEAR`, ...)
+record both values. The expression is always evaluated; asserts are
+never compiled out.
+
+What a failure *does* is set by the mode:
+
+| Mode | On failure |
+|---|---|
+| `break` | Print, then `__debugbreak()` / `raise(SIGTRAP)` if a debugger is attached, otherwise act as `print`. |
+| `print` | Print `file:line: expr (a vs b)` to stderr. |
+| `log` | Append an event to `HXCI_EVENTS`. |
+| `count` | Record silently; only the totals are reported. |
+
+Default: `log` under hxci, `break` when running standalone with a
+debugger attached, `print` otherwise.
+
+---
+
+## 7. Scheduling
+
+The scheduler is Kahn's algorithm with a pool of `-j N` worker
+threads. Each worker launches one child process and waits for it.
+
+1. Select the target tests (all, by id, by glob, or `--affected`) and
+   take their transitive dependency closure.
+2. Give each test a count of unfinished dependencies. Tests with a
+   count of zero go on the ready queue.
+3. A free worker takes the highest-priority ready test whose `slots` fit
+   in the free workers and whose `lock` is free.
+4. On **pass**: decrement each dependent's count; any that reach zero
+   become ready.
+   On **fail / crash / timeout**: mark all transitive dependents
+   **blocked**; they never run.
+5. Repeat until the queue and the workers are empty.
+
+Workers keep one mutex and condition variable: a worker takes a ready
+test under the lock, runs it unlocked, then records the result, prints
+its line and releases dependents under the lock. Console output is
+therefore never interleaved.
+
+Tests run with the directory holding `hxci.toml` as working directory.
+On Windows each test runs in a job object, and on POSIX in its own
+process group, so a timeout kills the whole tree. Ctrl+C (SIGINT /
+SIGTERM) kills the running tests, marks them `interrupted`, starts
+nothing new and exits 130.
+
+Priority is the **critical path**: the test's expected duration plus
+the longest such path among the selected tests that depend on it,
+computed once per run in reverse topological order. Expected durations
+come from `hxci_temp/durations.json` (one second for tests never seen).
+Ties go to the test with more selected dependents, then to the lower
+test id, so a run with no history is still deterministic.
+
+`durations.json` is rewritten at the end of every run: a test that
+passed, failed or timed out stores the mean of its old and new duration
+(so one slow run moves it only halfway); other tests keep their old
+value. It is written to a temporary file and renamed, so a concurrent
+run never reads half a file. Separate `--temp` paths keep separate
+histories.
+
+No phases or levels are needed. A narrow root runs alone while the other
+workers wait; when it passes, the fan-out fills the pool.
+
+Picking: a free worker walks the ready list from the highest priority
+down and skips tests whose lock is held. The first remaining test
+starts if its slots fit in the free workers. If they do not, nothing
+starts: the free workers are kept for it until enough are free. That is
+what stops a many-slot test from starving behind a stream of 1-slot
+tests. A lock-blocked test reserves nothing.
+
+Slots: a test with `.slots = k` takes k of the N workers (k clamped to
+1..N, so `.slots = 8` under `-j 2` takes 2). `summary.json` shows the
+clamped value.
+
+Locks: a lock is a name. Tests holding the same lock never overlap. Use
+it for hardware (`fxpak`), fixed ports, GPU contexts, shared files.
+
+When nothing runs, every slot is free and no lock is held, so the best
+ready test can always start: picking never deadlocks.
+
+`hxci run --inproc <selector...>` hands the selection to its binary's
+own standalone runner, in one process with the console attached, for
+debugging. The harness runs the dependencies that live in the same
+binary. A selection spanning two binaries is an error.
+
+---
+
+## 8. Temp directories and runs
+
+```
+<--temp, default: cwd>/hxci_temp/
+  last_run.txt                  name of the latest run directory
+  runs/
+    20261217-143022-517-a3f1/   one per run: date, time, ms, random
+      running.lock              present while the run is going
+      summary.json              results; written at the end
+      junit.xml                 the same results as JUnit XML
+      net/net_init/
+        out/                    HXCI_TEST_DIR
+        log.txt                 captured stdout + stderr
+        events.jsonl            HXCI_EVENTS
+      net/net_roundtrip/ ...
+  durations.json                expected test durations (§7)
+  cache/                        see §10
+  tmp/                          scratch (binary listings during discovery)
+  pinned.txt                    pinned run names, one per line
+```
+
+Run names sort by time, so "newest" means "last by name".
+
+Retention:
+
+- `--keep-runs N` (default 5) runs are kept. Old runs are deleted at the
+  start of a run, *after* the new run directory exists, counting it.
+- A run with `running.lock` is never deleted: either it is still going,
+  or it crashed and is worth looking at. `hxci clean --stale` (milestone
+  6) removes those whose process is gone.
+- `hxci pin <run>` / `unpin`: pinned runs are kept and do not count
+  toward N.
+- `--keep-runs 0` keeps everything (cleanup is the caller's problem).
+- Within a run, the `out/` directories of passed tests are deleted at
+  the end unless `--keep-outputs`; logs and events always stay. Failed
+  and blocked tests keep everything.
+
+Separating nightly from on-demand runs is the caller's choice. Point
+them at different `--temp` paths and each keeps its own N runs.
+
+hxci warns once if `hxci_temp/` sits inside a git work tree and is not
+ignored.
+
+Test names are restricted to `[A-Za-z0-9_.-]`, at most 64 characters,
+so they are safe as directory names everywhere. hxci uses `\\?\` long
+paths on Windows.
+
+---
+
+## 9. Configuration and the impact graph
+
+`hxci.toml` at the repo root (found by walking up from cwd, or
+`--config`):
+
+```toml
+temp = "build"                  # optional default for --temp
+keep_runs = 5
+jobs = 8                        # optional default for -j
+cache = true                    # result cache on (default)
+cache_max_mb = 2048             # result cache size limit (default)
+cache_days = 30                 # drop entries unused this long (default)
+
+[[binaries]]
+glob = "build/tests/run_tests*"     # test binaries to discover
+depfiles = "build/obj/**/*.d"       # dependency files for those binaries
+
+[[binaries]]
+glob = "target/debug/hxtests-*"
+depfiles = "target/debug/deps/*.d"  # rustc dep-info
+```
+
+Supported TOML: comments, top-level keys, `[[binaries]]` tables, basic
+and literal strings, integers, booleans. Unknown keys are errors, to
+catch typos. A glob match counts as a binary only if it is executable
+(on Windows: ends in `.exe`). Relative paths in the file are relative to
+the file; `--config` and `--temp` on the command line are relative to
+where hxci was started.
+
+**Discovery and graph cache** (`cache/graph.json`, milestone 4). For
+each binary, hxci records size, mtime (nanoseconds where the system has
+them), SHA-256 and its `--hxci-list` output. A binary whose size and
+mtime are unchanged is neither hashed nor listed again; one whose size
+or mtime changed is re-hashed, and re-listed only if the hash differs.
+As in git, a binary whose mtime is within 2 s of when `graph.json` was
+written is "racily clean" and is re-hashed anyway, so a rebuild inside
+one timestamp tick is not missed. The merged test graph is validated
+(unique ids, known dependencies, no cycles) on every run; this is
+cheap. The graph cache is used even with `cache = false`.
+
+**Impact graph** (milestone 4). Only `affected` and `run --affected`
+look at depfiles; a plain `run` or `list` never does. The depfiles of
+each `[[binaries]]` table are understood in two forms:
+
+- Make syntax as gcc/clang `-MD` and rustc `--emit=dep-info` write it:
+  `targets: prerequisites`, backslash-newline continuations, `\ ` for a
+  space, `$$`, `#` comments. A word ending in `:` ends the targets, so
+  `C:/x.c` stays one name; other backslashes are kept (Windows paths).
+- MSVC `/sourceDependencies` JSON (a file starting with `{`): `Source`
+  and `Includes`.
+
+A rule whose target is one of the binaries (the same path, with or
+without `.exe`) counts for that binary only. Any other rule (an object
+file, an MSVC JSON file) counts for every binary of its table, so one
+table per binary gives precise results. Relative paths in depfiles are
+relative to the `hxci.toml` directory, and on Windows comparison
+ignores case.
+
+A test is affected when an input of its binary changed, the binary
+itself is among the changed files, or one of its `.inputs` patterns
+matches a changed file. Everything that depends on an affected test is
+affected too, across binaries. A binary no depfile speaks for has
+unknown inputs, so all its tests count as affected (hxci prints a note
+saying so); missing data never hides a test.
+
+**Depfile cache** (`cache/impact.txt`). Parsed depfiles are kept in a
+line-based file (not JSON, so loading it is cheap): a table of every
+path, each stored once, then each depfile's size, mtime and rules as
+path numbers. A depfile whose size and mtime match its entry is not
+read; a new or changed one is parsed, a removed one is dropped, and the
+file is rewritten only when one of those happened. The 2 s rule of
+`graph.json` applies, so a depfile rewritten inside one timestamp tick
+is read again. A damaged cache is ignored. Sizes and times come from
+one `stat` per depfile rather than the directory listing, because NTFS
+directory entries can lag behind the file.
+
+Measured on a synthetic tree of 2000 depfiles (31 MB, 300 of 3000
+headers each): `affected` took about 920 ms reading every depfile on
+Windows (15 s with a cold disk cache) and about 150 ms from the cache,
+of which about 85 ms is the 2000 timestamp checks. On Linux (WSL,
+ext4): about 740 ms parsing, 35 ms from the cache, 66 ms with one
+depfile changed.
+
+Changed files come from `--changed FILE` (one path a line, relative to
+the `hxci.toml` directory, for CI systems that know their own diff) or
+from git, run in the `hxci.toml` directory: `git diff --name-only
+--relative -z <rev> --` (default `HEAD`: uncommitted changes) plus `git
+ls-files --others --exclude-standard -z` (new files that are not
+ignored). hxci calls no other git command.
+
+---
+
+## 10. Result cache
+
+Built in milestone 4. A test is skipped as `cached` when its key
+matches an earlier pass. The key is the SHA-256 of these lines:
+
+```
+hxci-key 1
+binary <SHA-256 of the test binary>
+test <id>
+assert <--assert mode, or "default">
+input <path relative to hxci.toml> <SHA-256>   (per .inputs match, sorted;
+                                               "<pattern> none" if none)
+dep <key of each dependency, in declared order>
+```
+
+Including the dependencies' keys means any change upstream invalidates
+everything downstream. Keys are computed in topological order at the
+start of a run.
+
+`cache/results/<key>.json` stores id, duration, whether outputs were
+kept, and the run it came from. For tests with `.outputs = true`,
+`cache/outputs/<key>/` stores a copy of the `out/` directory, written
+before the result (and renamed into place) so a result never points at
+outputs that are not there. When such a test is skipped, its stored
+copy is copied into the new run, so dependents still find
+`HXCI_DEP_DIR_*`. If the stored copy is missing, the test runs again.
+
+A hit rewrites the result file, so its time records when it was last
+used. At the end of each run the cache is trimmed: entries unused for
+`cache_days` go, then the least recently used until the whole cache is
+at most `cache_max_mb`. Output directories with no result that are more
+than an hour old (left by an interrupted store) go too. Trimming is
+independent of run retention.
+
+`cache = false` in `hxci.toml` turns the result cache off. `--no-cache`
+runs every test but still stores passes, so the next run benefits.
+`hxci clean --cache` (milestone 6) empties it.
+
+Failures are never cached. A cached test does not update
+`durations.json`.
+
+---
+
+## 11. Command line
+
+Built so far (milestone 4): `run`, `list` and `affected`, with `-j`,
+`--config`, `--temp`, `--keep-runs`, `--keep-outputs`, `--fail-fast`,
+`--assert`, `--inproc`, `--junit`, `--json`, `--no-cache`,
+`--affected`, `--since` and `--changed`; also `help` and `version`.
+`graph`, `pin`/`unpin` and `clean` are milestone 6.
+
+```
+hxci list [selector...]           tests, deps, last status/duration
+hxci graph [selector...] [--dot]  dependency closure, text or Graphviz
+hxci run [selector...]            run selection + dependencies
+    -j N                          workers (default: logical CPUs)
+    --affected                    select tests affected by changes
+    --since <rev>                 changes: git diff <rev> + untracked
+    --changed <file>              changes: listed in a file
+    --temp <path>                 parent of hxci_temp (default: cwd)
+    --keep-runs N                 default 5
+    --keep-outputs                keep out/ of passed tests
+    --no-cache                    run everything (passes still stored)
+    --inproc                      selection in one process (one binary)
+    --assert <mode>               override assert mode
+    --junit <file>                also write JUnit XML
+    --json                        summary JSON to stdout, lines to stderr
+    --fail-fast                   stop scheduling after first failure
+hxci affected [--since <rev> | --changed <file>] [selector...]
+                                  affected ids on stdout, run nothing
+hxci pin|unpin <run>
+hxci clean [--stale] [--cache] [--all]
+```
+
+Selectors: a test id (`net/net_roundtrip`), a bare name (in any suite),
+a suite (`net/`), or a glob (`net/*trip*`, matched against the id). A
+selector that matches nothing is an error.
+
+Exit codes: `0` all selected tests passed or were cached; `1` any test
+failed, crashed, timed out, could not run, was blocked or skipped; `2`
+configuration, graph, or internal error, or the `--junit` file could not
+be written; `130` interrupted.
+
+`summary.json` (also what `--json` prints): `hxci` version, `run` name,
+`dir`, `jobs`, `ms`, `exit`, `counts` per status, and `tests`, one
+object a line, in discovery order: `id`, `status`, `ms`, `start_ms` and
+`end_ms` (from the start of the run; null when it never ran), `detail`,
+`suite`, `name`, `file`, `line`, `binary`, `slots`, `lock` and `report`
+(the lines printed under a result that is not a pass).
+
+JUnit: one `<testsuite>` per suite. FAIL is `<failure>`; CRASH, TIMEOUT,
+ERROR and STOPPED are `<error type="crash|timeout|error|interrupted">`;
+BLOCKED and skipped tests are `<skipped>`. The report lines (asserts,
+notes, log tail) are the element's text. Characters XML 1.0 cannot hold
+are dropped.
+
+Console output: one line per finished test (`PASS`, `CACHED`, `FAIL`,
+`CRASH`, `TIMEOUT`, `ERROR`, `BLOCKED`, `STOPPED`) with duration;
+`CACHED  net/net_init (passed in run <name>, 14 ms)` names the run whose
+pass it reused.
+Failures print their assert events and notes, then the last 20 lines of
+`log.txt`. Then a summary and the run directory:
+
+```
+FAIL    alpha/fails (1 of 3 checks failed, 14 ms)
+        tests/runner/r_alpha.c:98: check failed: 1 + 1 == 3 [2 vs 3]
+BLOCKED alpha/after_fail (alpha/fails failed)
+CRASH   alpha/crashes (signal 11, 6 ms)
+        output:
+        | about to crash
+TIMEOUT alpha/hangs (killed after 300 ms)
+hxci: 8 passed, 1 failed, 1 crashed, 1 timed out, 2 blocked (0.4 s, 4 jobs)
+run: /repo/hxci_temp/runs/20261217-104156-985-7f8b
+```
+
+How a test's end is classified: exit 0 with an `end` pass event is
+PASS; exit 1 with an `end` fail event is FAIL; exit 2 is ERROR (harness
+error); exit 0 or 1 without an `end` event is ERROR (not an hxtests
+binary?); anything else (a signal, a Windows exception code, another
+exit code) is CRASH.
+
+---
+
+## 12. CI integration
+
+A CI server, nightly script, or git hook needs only:
+
+1. Build the test binaries.
+2. `hxci run --junit results.xml --temp <job-specific path>` (or with
+   `--affected --since <base>` for pre-merge).
+3. Use the exit code and JUnit file; archive the run directory on
+   failure.
+
+Commit batching ("wait a few minutes and test the tip of several
+commits"), nightly scheduling, and notifications stay in the CI server.
+
+---
+
+## 13. Milestones
+
+1. **C harness** (DONE 2026-12-17): `hxtests.h` registration
+   (GCC/Clang/MSVC), asserts and modes, standalone in-process runner,
+   `--hxci-list` / `--hxci-run` protocol. Self-tests pass on MinGW gcc 16
+   (`-std=c99 -Wpedantic -Werror`) and MSVC 14.50 (default C mode, `/W4
+   /WX /O2 /Gw /OPT:REF`). Since milestone 2 also on Linux (Ubuntu gcc
+   15, via WSL) and Cygwin gcc 13. macOS not yet built; its debugger
+   check is untested.
+2. **Runner core** (DONE 2026-12-17): config, discovery, graph
+   validation, ready-queue scheduler with `-j`, child processes with
+   timeouts and crash capture, temp layout and retention, console output,
+   `summary.json`, exit codes, `--fail-fast`, `--inproc`, Ctrl+C. Self-
+   tests (`tests/runner/check_runner.c`, 74 checks) pass with MinGW gcc
+   16, MSVC 14.50, Linux gcc 15 and Cygwin gcc 13; 15 repeated `-j 16`
+   runs gave identical results on Windows and Linux. Deferred: the
+   graph cache (milestone 4), `\\?\` long paths on Windows, the
+   `.gitignore` warning (milestone 6).
+3. **Slots, locks, critical-path priority**, JUnit and JSON output (DONE
+   2026-12-17). Recorded durations in `durations.json`; start and end
+   times per test in `summary.json`. `tests/runner/r_sched.c` checks
+   locks, slot reservation, slot clamping, the critical path and
+   learned durations from those times; each check was confirmed to fail
+   against a scheduler with that feature removed. `check_runner` (115
+   checks) passes with MinGW gcc 16, MSVC 14.50, Linux gcc 15 and Cygwin
+   gcc 13, and 10 of 10 repeated runs passed on Windows and on Linux.
+4. **Impact graph and result cache** (DONE 2026-12-17): SHA-256
+   (`src/sha256.c`, checked against the FIPS test vectors), discovery
+   cache, depfile parsing (Make and MSVC JSON), `affected` / `run
+   --affected` with `--since` and `--changed`, result cache with stored
+   outputs, LRU and age trimming, `cache` / `cache_max_mb` / `cache_days`
+   settings, depfile cache. `check_runner` grew to 223 checks, including git `--since`
+   checks in a scratch repository; each new cache and impact check was
+   confirmed to fail against a build with that feature removed. Passes
+   with MinGW gcc 16, MSVC 14.50, Linux gcc 15 and Cygwin gcc 13, and
+   on reruns with no cleanup in between.
+5. **Rust crate**: attribute, `linkme` registry, asserts, protocol.
+   Cross-language dependencies.
+6. **Polish**: `graph --dot`, pin/clean, the `.gitignore` warning,
+   `cargo test` compatibility wrapper.
+
+The runner itself is written in C (it must build wherever the C harness
+does, with no extra toolchain).
+
+---
+
+## 14. Open questions
+
+- **Impact granularity.** Per binary is simple and safe. Per test would
+  need each test's own call graph (or a per-test source list). Worth it
+  only if binaries get large.
+- **Rust compatibility mode.** Wrap plain `cargo test` binaries without
+  the `hxtests` crate? Gives isolation and caching for existing code,
+  but no dependencies.
+- **Nondeterministic tests.** Retries (`.retries = n`) and a `flaky`
+  status, or refuse them on principle?
+- **Benchmarks.** Same registry with an `HXBENCH` kind and recorded
+  timings, or out of scope.
+- **Remote/shared cache.** The cache keys are content hashes, so a
+  shared cache directory would work across machines with the same
+  toolchain. Not planned.

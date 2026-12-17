@@ -1,0 +1,52 @@
+#!/bin/sh
+# build.sh - build hxci and its self-tests on Linux, macOS, BSD or Cygwin,
+# and run them. The POSIX counterpart of build.ps1.
+#
+#   ./build.sh                 cc into build/posix
+#   CC=clang OUT=/tmp/hx ./build.sh
+#   ./build.sh --no-test       build only
+#
+# Exit code 0 when everything built and every self-test passed.
+set -e
+
+root=$(cd "$(dirname "$0")" && pwd)
+CC=${CC:-cc}
+OUT=${OUT:-$root/build/posix}
+flags="-std=c99 -Wall -Wextra -Wpedantic -Werror -g -Iinclude"
+
+mkdir -p "$OUT/runner/bad" "$OUT/runner/sched"
+cd "$root"
+
+build()
+{
+    name=$1
+    shift
+    $CC $flags -o "$OUT/$name" "$@"
+}
+
+echo "== $CC: $($CC --version | head -n 1)"
+build hxci src/main.c src/config.c src/glob.c src/graph.c src/json.c \
+    src/runs.c src/sched.c src/util.c src/cache.c src/impact.c src/sha256.c \
+    src/plat_posix.c -pthread
+build fixture tests/harness/fixture_a.c tests/harness/fixture_b.c
+build fixture_crash tests/harness/fixture_crash.c
+build fixture_cycle tests/harness/fixture_cycle.c
+build fixture_unknown tests/harness/fixture_unknown.c
+build fixture_dup tests/harness/dup_a.c tests/harness/dup_b.c
+build check tests/harness/check.c
+build runner/run_tests_alpha tests/runner/r_alpha.c
+build runner/run_tests_beta tests/runner/r_beta.c
+build runner/bad/run_tests_bad tests/runner/r_bad.c
+build runner/sched/run_tests_sched tests/runner/r_sched.c
+build runner/check_runner tests/runner/check_runner.c
+
+if [ "$1" = "--no-test" ]; then
+    exit 0
+fi
+
+status=0
+echo "== harness self-test"
+(cd "$OUT" && ./check) || status=1
+echo "== runner self-test"
+(cd "$OUT/runner" && rm -rf hxci_temp cr_tmp cr_tmp_ff cr_cache cr_trim .git src deps deps3 deps4 rendezvous_*.txt && ./check_runner) || status=1
+exit $status
