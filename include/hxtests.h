@@ -256,7 +256,16 @@ __declspec(dllimport) unsigned long __stdcall GetFullPathNameW(
 #else
 #include <sys/stat.h>
 #include <sys/types.h>
-#if defined(__APPLE__)
+
+/*
+ * macOS: the debugger check needs BSD types that _POSIX_C_SOURCE or
+ * _XOPEN_SOURCE hide (unless _DARWIN_C_SOURCE is also set). Without
+ * them it is left out, and break mode behaves like print.
+ */
+#if defined(__APPLE__) &&                                            \
+    ((!defined(_POSIX_C_SOURCE) && !defined(_XOPEN_SOURCE)) ||       \
+     defined(_DARWIN_C_SOURCE))
+#define HXTESTS_APPLE_DEBUGGER_ 1
 #include <sys/sysctl.h>
 #include <unistd.h>
 #endif
@@ -323,7 +332,7 @@ static int hxtests_debugger_present_(void)
 {
 #if defined(_WIN32)
     return IsDebuggerPresent() != 0;
-#elif defined(__APPLE__)
+#elif defined(HXTESTS_APPLE_DEBUGGER_)
     int mib[4];
     struct kinfo_proc info;
     size_t size = sizeof info;
