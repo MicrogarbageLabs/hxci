@@ -741,13 +741,14 @@ commits"), nightly scheduling, and notifications stay in the CI server.
 
 ### hxci's own CI
 
-`.github/workflows/ci.yml` runs `build.sh` on Linux (gcc and clang) and
-macOS (clang), and `build.ps1` on Windows (MinGW gcc and MSVC builds of
-hxci, Rust from the runner: the MSVC target), on every push and pull
-request. The runners have Rust and git, so the Rust, libtest, `--since`
-and `.gitignore` checks run too: 83 harness and 340 runner checks in
-every job. Not covered there: Cygwin (checked by hand), and break mode
-with a real debugger attached.
+`.github/workflows/ci.yml` runs `build.sh` on Linux (gcc and clang),
+macOS (clang) and Cygwin (Cygwin's own gcc and Rust, the
+`x86_64-pc-cygwin` target), and `build.ps1` on Windows (MinGW gcc and
+MSVC builds of hxci, Rust from the runner: the MSVC target), on every
+push and pull request. Every job has Rust and git, so the Rust, libtest,
+`--since` and `.gitignore` checks run too: 85 harness and 367 runner
+checks in every job (83 harness checks for the MSVC build). Not covered
+there: break mode with a real debugger attached.
 
 macOS note: `hxtests.h` detects a debugger with `sysctl`, which needs
 BSD types that `_POSIX_C_SOURCE` / `_XOPEN_SOURCE` hide. In a file
