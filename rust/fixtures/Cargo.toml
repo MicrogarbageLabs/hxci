@@ -20,3 +20,7 @@ path = "src/rscrash.rs"
 [[bin]]
 name = "run_tests_rscycle"
 path = "src/rscycle.rs"
+
+[[test]]
+name = "libtest_demo"
+path = "tests/libtest_demo.rs"

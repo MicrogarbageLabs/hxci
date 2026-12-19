@@ -24,7 +24,7 @@ $built = 0
 
 $hxci = @('src/main.c', 'src/config.c', 'src/glob.c', 'src/graph.c',
           'src/json.c', 'src/runs.c', 'src/sched.c', 'src/util.c',
-          'src/cache.c', 'src/impact.c', 'src/sha256.c',
+          'src/cache.c', 'src/impact.c', 'src/sha256.c', 'src/manage.c',
           'src/plat_win32.c')
 
 # Output name (relative to build\<compiler>) -> sources.
@@ -67,6 +67,14 @@ function Copy-Rust([string]$out)
         Copy-Item "build\cargo\release\$name.exe" $dest -Force
     }
     Copy-Item 'build\cargo\release\run_tests_rscycle.exe' "$dest\bad" -Force
+
+    # A plain cargo test binary keeps cargo's "-<hash>" name: hxci strips it.
+    $libtest = Join-Path $out 'runner\libtest'
+    if (Test-Path $libtest) { Remove-Item $libtest -Recurse -Force }
+    New-Item -ItemType Directory -Force $libtest | Out-Null
+    Get-ChildItem 'build\cargo\release\deps\libtest_demo-*.exe' |
+        Sort-Object LastWriteTime -Descending | Select-Object -First 1 |
+        Copy-Item -Destination $libtest
 }
 
 function Invoke-Checks([string]$out, [string]$label)
@@ -86,7 +94,7 @@ function Invoke-Checks([string]$out, [string]$label)
     Push-Location (Join-Path $out 'runner')
     try
     {
-        foreach ($stale in @('hxci_temp', 'cr_tmp', 'cr_tmp_ff', 'cr_cache', 'cr_trim', 'cr_rcache', '.git', 'src', 'deps', 'deps3', 'deps4'))
+        foreach ($stale in @('hxci_temp', 'cr_tmp', 'cr_tmp_ff', 'cr_cache', 'cr_trim', 'cr_rcache', 'cr_m6', '.git', 'src', 'deps', 'deps3', 'deps4'))
         {
             if (Test-Path $stale) { Remove-Item $stale -Recurse -Force }
         }
@@ -127,6 +135,14 @@ try
             $code = Invoke-Native $cargo @('build', '--release', '--offline',
                                             '--manifest-path', 'rust\Cargo.toml',
                                             '--target-dir', 'build\cargo')
+            if ($code -eq 0)
+            {
+                $code = Invoke-Native $cargo @('build', '--release', '--offline',
+                                                '--manifest-path', 'rust\Cargo.toml',
+                                                '--target-dir', 'build\cargo',
+                                                '-p', 'hxtests-fixtures',
+                                                '--test', 'libtest_demo')
+            }
         }
         finally
         {

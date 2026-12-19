@@ -6,6 +6,8 @@
 #include "config.h"
 #include "graph.h"
 #include "impact.h"
+#include "json.h"
+#include "manage.h"
 #include "plat.h"
 #include "runs.h"
 #include "sched.h"
@@ -23,6 +25,10 @@ typedef struct hx_args
     int json;
     int affected;
     int no_cache;
+    int dot;
+    int stale;
+    int cache;
+    int all;
     int jobs;
     int keep_runs;
     int keep_outputs;
@@ -41,6 +47,14 @@ static void main_usage_(void)
         "  run       run the selected tests and what they depend on\n"
         "  list      list the selected tests (all when none are named)\n"
         "  affected  list the selected tests that changed files affect\n"
+        "  graph     the selected tests and what they depend on, in run\n"
+        "            order (--dot: Graphviz, coloured by the last run)\n"
+        "  runs      list the kept runs\n"
+        "  pin RUN   keep a run for good (default: the last one)\n"
+        "  unpin RUN let a pinned run be deleted again\n"
+        "  clean     remove runs whose process is gone (--stale, the\n"
+        "            default), the result cache (--cache), or all but\n"
+        "            pinned and running runs (--all)\n"
         "  help      show this text\n"
         "  version   show the version\n"
         "\n"
@@ -171,6 +185,22 @@ static void main_parse_(hx_args *pargs, int argc, char **argv)
         {
             pargs->no_cache = 1;
         }
+        else if (strcmp(parg, "--dot") == 0)
+        {
+            pargs->dot = 1;
+        }
+        else if (strcmp(parg, "--stale") == 0)
+        {
+            pargs->stale = 1;
+        }
+        else if (strcmp(parg, "--cache") == 0)
+        {
+            pargs->cache = 1;
+        }
+        else if (strcmp(parg, "--all") == 0)
+        {
+            pargs->all = 1;
+        }
         else if (strcmp(parg, "--keep-outputs") == 0)
         {
             pargs->keep_outputs = 1;
@@ -219,8 +249,10 @@ static void main_list_(const hx_graph *pgraph)
         if (!ptest->selected)
             continue;
         shown++;
-        printf("%-40s %s:%d", ptest->id, ptest->file ? ptest->file : "?",
-               ptest->line);
+        if (ptest->file)
+            printf("%-40s %s:%d", ptest->id, ptest->file, ptest->line);
+        else
+            printf("%-40s %s", ptest->id, hx_path_name(pgraph->bins[ptest->binary].path));
         for (k = 0; k < ptest->ndeps; k++)
             printf("%s%s", k == 0 ? "  needs " : ", ",
                    pgraph->tests[ptest->deps[k]].id);
@@ -228,6 +260,172 @@ static void main_list_(const hx_graph *pgraph)
     }
     printf("hxci: %d of %d tests, %d binar%s\n", shown, pgraph->ntests,
            pgraph->nbins, pgraph->nbins == 1 ? "y" : "ies");
+}
+
+/* Statuses from the last run's summary.json, by test id; NULL if none. */
+static hx_json *main_last_results_(const char *root)
+{
+    char *plast = hx_manage_last_run(root);
+    char *ppath;
+    char *ptext;
+    char message[128];
+    hx_json *pdoc;
+
+    if (!plast)
+        return NULL;
+    ppath = hx_printf("%s/runs/%s/summary.json", root, plast);
+    ptext = hx_read_file(ppath, NULL);
+    pdoc = ptext ? hx_json_parse(ptext, message, sizeof message) : NULL;
+    free(ptext);
+    free(ppath);
+    free(plast);
+    return pdoc;
+}
+
+static const char *main_last_status_(const hx_json *pdoc, const char *id)
+{
+    const hx_json *ptests = pdoc ? hx_json_get(pdoc, "tests") : NULL;
+    const char *other;
+    int i;
+
+    for (i = 0; ptests && ptests->kind == HX_JSON_ARRAY && i < ptests->count;
+         i++)
+    {
+        other = hx_json_str(ptests->items[i], "id");
+        if (other && strcmp(other, id) == 0)
+            return hx_json_str(ptests->items[i], "status");
+    }
+    return NULL;
+}
+
+static const char *main_dot_colour_(const char *status)
+{
+    if (!status)
+        return NULL;
+    if (strcmp(status, "pass") == 0)
+        return "#b7e4b0";
+    if (strcmp(status, "cached") == 0)
+        return "#dcefd8";
+    if (strcmp(status, "blocked") == 0 || strcmp(status, "skipped") == 0)
+        return "#dddddd";
+    return "#f4a6a0";
+}
+
+/*
+ * graph: the selection with its dependencies, in the order a single worker
+ * could run it. Depth is the longest chain of dependencies below a test.
+ */
+static void main_graph_(const hx_graph *pgraph, const char *root, int dot)
+{
+    const hx_test *ptest;
+    hx_json *plast = dot ? main_last_results_(root) : NULL;
+    const char *colour;
+    int *pdepth = (int *)hx_calloc((size_t)pgraph->ntests + 1, sizeof(int));
+    int *porder = (int *)hx_calloc((size_t)pgraph->ntests + 1, sizeof(int));
+    int count = 0;
+    int deepest = 0;
+    int changed = 1;
+    int depth;
+    int i;
+    int k;
+    int s;
+
+    /* Depths by relaxation: the graph is acyclic and small. */
+    while (changed)
+    {
+        changed = 0;
+        for (i = 0; i < pgraph->ntests; i++)
+        {
+            ptest = &pgraph->tests[i];
+            if (!ptest->selected)
+                continue;
+            for (k = 0; k < ptest->ndeps; k++)
+            {
+                depth = pdepth[ptest->deps[k]] + 1;
+                if (depth > pdepth[i])
+                {
+                    pdepth[i] = depth;
+                    changed = 1;
+                }
+            }
+        }
+    }
+    for (i = 0; i < pgraph->ntests; i++)
+    {
+        if (pgraph->tests[i].selected && pdepth[i] > deepest)
+            deepest = pdepth[i];
+    }
+    for (depth = 0; depth <= deepest; depth++)
+    {
+        for (i = 0; i < pgraph->ntests; i++)
+        {
+            if (pgraph->tests[i].selected && pdepth[i] == depth)
+                porder[count++] = i;
+        }
+    }
+    if (!dot)
+    {
+        printf("%-5s %-40s %s\n", "depth", "test", "needs");
+        for (k = 0; k < count; k++)
+        {
+            ptest = &pgraph->tests[porder[k]];
+            if (ptest->ndeps == 0)
+                printf("%-5d %s", pdepth[porder[k]], ptest->id);
+            else
+                printf("%-5d %-40s", pdepth[porder[k]], ptest->id);
+            for (i = 0; i < ptest->ndeps; i++)
+                printf("%s%s", i ? ", " : " ", pgraph->tests[ptest->deps[i]].id);
+            putchar('\n');
+        }
+        printf("hxci: %d test%s, longest chain %d\n", count,
+               count == 1 ? "" : "s", count ? deepest + 1 : 0);
+    }
+    else
+    {
+        printf("digraph hxci {\n"
+               "    rankdir=LR;\n"
+               "    node [shape=box, style=\"rounded,filled\", "
+               "fillcolor=\"#ffffff\", fontname=\"sans-serif\"];\n");
+
+        /* One cluster per suite, in order of first appearance. */
+        for (s = 0; s < count; s++)
+        {
+            ptest = &pgraph->tests[porder[s]];
+            for (k = 0; k < s; k++)
+            {
+                if (strcmp(pgraph->tests[porder[k]].suite, ptest->suite) == 0)
+                    break;
+            }
+            if (k < s)
+                continue;
+            printf("    subgraph \"cluster_%s\" {\n        label=\"%s\";\n",
+                   ptest->suite, ptest->suite);
+            for (k = s; k < count; k++)
+            {
+                if (strcmp(pgraph->tests[porder[k]].suite, ptest->suite) != 0)
+                    continue;
+                colour = main_dot_colour_(
+                    main_last_status_(plast, pgraph->tests[porder[k]].id));
+                printf("        \"%s\" [label=\"%s\"", pgraph->tests[porder[k]].id,
+                       pgraph->tests[porder[k]].name);
+                if (colour)
+                    printf(", fillcolor=\"%s\"", colour);
+                printf("];\n");
+            }
+            printf("    }\n");
+        }
+        for (k = 0; k < count; k++)
+        {
+            ptest = &pgraph->tests[porder[k]];
+            for (i = 0; i < ptest->ndeps; i++)
+                printf("    \"%s\" -> \"%s\";\n",
+                       pgraph->tests[ptest->deps[i]].id, ptest->id);
+        }
+        printf("}\n");
+    }
+    hx_json_free(plast);
+    free(pdepth);
+    free(porder);
 }
 
 /* Marks affected tests from git or --changed; prints the notes. */
@@ -283,7 +481,7 @@ static int main_inproc_(const hx_graph *pgraph, const char *assert_mode)
     int count = 1;
     int i;
 
-    pargv = (const char **)hx_calloc((size_t)pgraph->ntests + 3,
+    pargv = (const char **)hx_calloc((size_t)pgraph->ntests + 4,
                                      sizeof(char *));
     if (assert_mode)
     {
@@ -300,7 +498,13 @@ static int main_inproc_(const hx_graph *pgraph, const char *assert_mode)
                    pgraph->bins[binary].path,
                    pgraph->bins[ptest->binary].path);
         binary = ptest->binary;
-        pargv[count++] = ptest->id;
+        pargv[count++] = ptest->run_name ? ptest->run_name : ptest->id;
+    }
+    if (pgraph->bins[binary].kind == HX_KIND_LIBTEST)
+    {
+        if (passert)
+            hx_die("--assert does not apply to cargo test binaries");
+        pargv[count++] = "--exact";
     }
     pargv[0] = pgraph->bins[binary].path;
     memset(&opts, 0, sizeof opts);
@@ -353,8 +557,20 @@ int main(int argc, char **argv)
         return 0;
     }
     if (strcmp(args.command, "run") != 0 && strcmp(args.command, "list") != 0 &&
-        strcmp(args.command, "affected") != 0)
+        strcmp(args.command, "affected") != 0 &&
+        strcmp(args.command, "graph") != 0 &&
+        strcmp(args.command, "runs") != 0 && strcmp(args.command, "pin") != 0 &&
+        strcmp(args.command, "unpin") != 0 &&
+        strcmp(args.command, "clean") != 0)
         hx_die("unknown command '%s' (see hxci help)", args.command);
+    if ((strcmp(args.command, "pin") == 0 && args.nselectors > 1) ||
+        (strcmp(args.command, "unpin") == 0 && args.nselectors != 1))
+        hx_die("%s takes one run name", args.command);
+    if ((args.stale || args.cache || args.all) &&
+        strcmp(args.command, "clean") != 0)
+        hx_die("--stale, --cache and --all go with clean");
+    if (args.dot && strcmp(args.command, "graph") != 0)
+        hx_die("--dot goes with graph");
     if ((args.since || args.changed) && !args.affected &&
         strcmp(args.command, "affected") != 0)
         hx_die("--since and --changed go with affected or run --affected");
@@ -397,12 +613,34 @@ int main(int argc, char **argv)
     if (args.changed)
         pchanged = hx_path_abs(cwd, args.changed);
 
-    /* Tests run from the directory that holds hxci.toml. */
-    if (plat_chdir(config.dir) != 0)
-        hx_die("cannot change to %s", config.dir);
     proot = hx_path_join(ptemp_parent, "hxci_temp");
     ptmp = hx_path_join(proot, "tmp");
     pcache = hx_path_join(proot, "cache");
+
+    /* Commands about hxci_temp itself need no test binaries. */
+    if (strcmp(args.command, "runs") == 0)
+        return hx_manage_runs(proot);
+    if (strcmp(args.command, "pin") == 0 || strcmp(args.command, "unpin") == 0)
+        return hx_manage_pin(proot,
+                             args.nselectors ? args.selectors[0] : NULL,
+                             strcmp(args.command, "pin") == 0);
+    if (strcmp(args.command, "clean") == 0)
+    {
+        if (args.nselectors)
+            hx_die("clean takes no selectors");
+        return hx_manage_clean(proot, args.stale || (!args.cache && !args.all),
+                               args.cache, args.all);
+    }
+
+    /* Tests run from the directory that holds hxci.toml. */
+    if (plat_chdir(config.dir) != 0)
+        hx_die("cannot change to %s", config.dir);
+    if (!plat_is_dir(proot))
+    {
+        if (plat_mkdirs(proot) != 0)
+            hx_die("cannot create %s", proot);
+        hx_manage_git_check(proot, ptmp);
+    }
     opts.cache_dir = config.cache ? pcache : NULL;
     opts.cache_read = !args.no_cache;
     opts.root_dir = config.dir;
@@ -413,6 +651,12 @@ int main(int argc, char **argv)
     {
         hx_graph_select(&graph, args.selectors, args.nselectors, 0);
         main_list_(&graph);
+        return 0;
+    }
+    if (strcmp(args.command, "graph") == 0)
+    {
+        hx_graph_select(&graph, args.selectors, args.nselectors, 1);
+        main_graph_(&graph, proot, args.dot);
         return 0;
     }
     if (strcmp(args.command, "affected") == 0)

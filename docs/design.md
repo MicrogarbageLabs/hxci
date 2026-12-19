@@ -229,10 +229,32 @@ an async-signal-safe handler and the process dies of the signal
 (`std::process::abort` counts on POSIX; on Windows it is a fail-fast
 exit that hxci still reports as `CRASH`).
 
-Existing `#[test]` functions are not picked up. A compatibility mode
-that wraps `cargo test -- --list` / `--exact` binaries (no dependencies,
-no asserts protocol, but process isolation and caching) is possible
-later (§14).
+Existing `#[test]` code needs no changes at all: a `[[binaries]]` table
+with `kind = "libtest"` runs plain cargo test binaries (§4.4).
+
+### 4.4 Plain cargo test binaries
+
+```toml
+[[binaries]]
+glob = "target/debug/deps/mycrate-*.exe"
+kind = "libtest"
+```
+
+hxci lists such a binary with `--list --format terse` (and again with
+`--ignored`, to leave ignored tests out as cargo test does), and turns
+the result into an hxtests listing, so the graph cache and parser treat
+both kinds alike. The suite is the file name without `.exe`, cargo's
+`-<16 hex>` hash and a leading `run_tests_`. A test `net::tcp::connect`
+gets the id `suite/net.tcp.connect`; hxci passes the original name.
+
+Each test runs alone as `<binary> <name> --exact --test-threads=1
+--nocapture`, so it gets process isolation, timeouts, `-j`, the result
+cache and `affected` like any other. Exit 0 is a pass only if the log
+says one test passed (otherwise the name matched nothing: ERROR, "no
+test ran: renamed, or ignored?"); exit 101 is FAIL ("test failed", with
+the panic in the log tail); anything else is CRASH. Such tests have no
+dependencies, but hxtests tests may depend on them. `--inproc` passes
+the names and `--exact` to the binary; `--assert` does not apply.
 
 ### 4.3 Dependencies across binaries and languages
 
@@ -435,8 +457,9 @@ Retention:
 - `--keep-runs N` (default 5) runs are kept. Old runs are deleted at the
   start of a run, *after* the new run directory exists, counting it.
 - A run with `running.lock` is never deleted: either it is still going,
-  or it crashed and is worth looking at. `hxci clean --stale` (milestone
-  6) removes those whose process is gone.
+  or it crashed and is worth looking at. `hxci clean` (or `--stale`)
+  removes those whose process is gone (the lock holds the process id;
+  a shared temp folder seen from another machine would need care).
 - `hxci pin <run>` / `unpin`: pinned runs are kept and do not count
   toward N.
 - `--keep-runs 0` keeps everything (cleanup is the caller's problem).
@@ -447,8 +470,17 @@ Retention:
 Separating nightly from on-demand runs is the caller's choice. Point
 them at different `--temp` paths and each keeps its own N runs.
 
-hxci warns once if `hxci_temp/` sits inside a git work tree and is not
-ignored.
+When hxci creates `hxci_temp/`, it asks `git check-ignore -q` about it
+(from the `hxci.toml` directory) and warns if it is in a git work tree
+and not ignored. Only then, so the warning comes once; quiet when git is
+missing or there is no work tree.
+
+`hxci runs` lists the kept runs, newest first, with state (`running`,
+`stale`, `pinned`) and results. `hxci pin [run]` (default: the latest)
+and `hxci unpin <run>` take a run's name or a unique prefix of it.
+`hxci clean --cache` empties `cache/`; `hxci clean --all` removes every
+run that is neither pinned nor running, the cache, `durations.json` and
+scratch files. Pinned and running runs always stay.
 
 Test names are restricted to `[A-Za-z0-9_.-]`, at most 64 characters,
 so they are safe as directory names everywhere. hxci uses `\\?\` long
@@ -544,7 +576,8 @@ the `hxci.toml` directory, for CI systems that know their own diff) or
 from git, run in the `hxci.toml` directory: `git diff --name-only
 --relative -z <rev> --` (default `HEAD`: uncommitted changes) plus `git
 ls-files --others --exclude-standard -z` (new files that are not
-ignored). hxci calls no other git command.
+ignored). Besides these and the one-time `git check-ignore` (§8), hxci
+calls no git command.
 
 ---
 
@@ -593,15 +626,13 @@ Failures are never cached. A cached test does not update
 
 ## 11. Command line
 
-Built so far (milestone 4): `run`, `list` and `affected`, with `-j`,
-`--config`, `--temp`, `--keep-runs`, `--keep-outputs`, `--fail-fast`,
-`--assert`, `--inproc`, `--junit`, `--json`, `--no-cache`,
-`--affected`, `--since` and `--changed`; also `help` and `version`.
-`graph`, `pin`/`unpin` and `clean` are milestone 6.
+Everything below is built (milestone 6).
 
 ```
-hxci list [selector...]           tests, deps, last status/duration
-hxci graph [selector...] [--dot]  dependency closure, text or Graphviz
+hxci list [selector...]           tests and their deps
+hxci graph [selector...] [--dot]  dependency closure in run order, with
+                                  depth; --dot: Graphviz, one cluster
+                                  per suite, coloured by the last run
 hxci run [selector...]            run selection + dependencies
     -j N                          workers (default: logical CPUs)
     --affected                    select tests affected by changes
@@ -618,7 +649,8 @@ hxci run [selector...]            run selection + dependencies
     --fail-fast                   stop scheduling after first failure
 hxci affected [--since <rev> | --changed <file>] [selector...]
                                   affected ids on stdout, run nothing
-hxci pin|unpin <run>
+hxci runs                         kept runs, state, results
+hxci pin [run] | unpin <run>      name, unique prefix, or "last"
 hxci clean [--stale] [--cache] [--all]
 ```
 
@@ -737,8 +769,11 @@ commits"), nightly scheduling, and notifications stay in the CI server.
    The C-to-Rust test caught a real difference worth knowing: C files
    written in text mode end lines in `\r\n` on Windows, which Rust
    reads as is.
-6. **Polish**: `graph --dot`, pin/clean, the `.gitignore` warning,
-   `cargo test` compatibility wrapper.
+6. **Polish** (DONE 2026-12-19): `graph` / `graph --dot`, `runs`,
+   `pin` / `unpin`, `clean`, the `.gitignore` warning, and plain cargo
+   test binaries (`kind = "libtest"`, §4.4). `check_runner`: 325 checks
+   with Rust (Windows gcc and MSVC hxci, Cygwin), 262 without (Linux).
+   Still open: `\\?\` long paths on Windows.
 
 The runner itself is written in C (it must build wherever the C harness
 does, with no extra toolchain).
@@ -750,9 +785,6 @@ does, with no extra toolchain).
 - **Impact granularity.** Per binary is simple and safe. Per test would
   need each test's own call graph (or a per-test source list). Worth it
   only if binaries get large.
-- **Rust compatibility mode.** Wrap plain `cargo test` binaries without
-  the `hxtests` crate? Gives isolation and caching for existing code,
-  but no dependencies.
 - **Nondeterministic tests.** Retries (`.retries = n`) and a `flaky`
   status, or refuse them on principle?
 - **Benchmarks.** Same registry with an `HXBENCH` kind and recorded

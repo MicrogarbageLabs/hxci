@@ -79,6 +79,7 @@ static void graph_add_test_(hx_graph *pgraph, int *pcap, int binary,
     ptest->id = hx_printf("%s/%s", suite, name);
     ptest->suite = hx_strdup(suite);
     ptest->name = hx_strdup(name);
+    ptest->run_name = graph_dup_or_null_(hx_json_str(pitem, "run"));
     ptest->file = graph_dup_or_null_(hx_json_str(pitem, "file"));
     ptest->line = (int)hx_json_num(pitem, "line", 0);
     ptest->binary = binary;
@@ -144,6 +145,195 @@ static char *graph_run_list_(const char *path, const char *tmp_dir,
     free(pout);
     free(perr);
     return ptext ? ptext : hx_strdup("");
+}
+
+/* Runs "binary --list --format terse [--ignored]"; returns its output. */
+static char *graph_run_libtest_(const char *path, const char *tmp_dir,
+                                int binary, int ignored)
+{
+    const char *argv[6];
+    plat_spawn_opts opts;
+    plat_exit result;
+    plat_proc *pproc;
+    char message[256];
+    char *pout;
+    char *ptext;
+
+    pout = hx_printf("%s/libtest-%ld-%d-%d.txt", tmp_dir, plat_pid(), binary,
+                     ignored);
+    argv[0] = path;
+    argv[1] = "--list";
+    argv[2] = "--format";
+    argv[3] = "terse";
+    argv[4] = ignored ? "--ignored" : NULL;
+    argv[5] = NULL;
+    memset(&opts, 0, sizeof opts);
+    opts.argv = argv;
+    opts.env_strip = "HXCI_";
+    opts.out_path = pout;
+    opts.err_path = pout;
+    pproc = plat_spawn(&opts, message, sizeof message);
+    if (!pproc)
+        hx_die("%s", message);
+    if (!plat_wait(pproc, HX_LIST_TIMEOUT_MS, &result))
+    {
+        plat_kill(pproc);
+        plat_wait(pproc, -1, &result);
+        hx_die("%s --list did not finish within %ld s", path,
+               HX_LIST_TIMEOUT_MS / 1000);
+    }
+    plat_proc_free(pproc);
+    ptext = hx_read_file(pout, NULL);
+    remove(pout);
+    if (result.signaled || result.code != 0)
+    {
+        plat_exit_text(&result, message, sizeof message);
+        hx_die("%s --list failed (%s); is it a cargo test binary?%s%s", path,
+               message, ptext && ptext[0] ? "\n" : "", ptext ? ptext : "");
+    }
+    free(pout);
+    return ptext ? ptext : hx_strdup("");
+}
+
+/*
+ * The suite of a cargo test binary: its file name without ".exe", the
+ * "-<hash>" cargo adds and a leading "run_tests_".
+ */
+static char *graph_libtest_suite_(const char *path)
+{
+    const char *pbase = hx_path_name(path);
+    size_t len = strlen(pbase);
+    size_t dash;
+    size_t i;
+    char *psuite;
+
+    if (len > 4 && (strcmp(pbase + len - 4, ".exe") == 0 ||
+                    strcmp(pbase + len - 4, ".EXE") == 0))
+        len -= 4;
+    for (dash = len; dash > 0 && pbase[dash - 1] != '-'; dash--)
+        ;
+    if (dash > 1 && len - dash == 16)
+    {
+        for (i = dash; i < len && strchr("0123456789abcdef", pbase[i]); i++)
+            ;
+        if (i == len)
+            len = dash - 1;
+    }
+    if (len > 10 && strncmp(pbase, "run_tests_", 10) == 0)
+    {
+        pbase += 10;
+        len -= 10;
+    }
+    if (len > 64)
+        len = 64;
+    psuite = hx_strndup(pbase, len);
+    for (i = 0; i < len; i++)
+    {
+        if (!strchr("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+                    "0123456789_.-",
+                    psuite[i]))
+            psuite[i] = '_';
+    }
+    return psuite;
+}
+
+/* "a::b::c" as "a.b.c", and anything unsafe in a file name as '_'. */
+static char *graph_libtest_name_(const char *name)
+{
+    hx_buf text = { NULL, 0, 0 };
+    const char *p;
+
+    for (p = name; *p; p++)
+    {
+        if (p[0] == ':' && p[1] == ':')
+        {
+            hx_buf_add(&text, ".");
+            p++;
+        }
+        else if (strchr("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+                        "0123456789_.-",
+                        *p))
+        {
+            hx_buf_addn(&text, p, 1);
+        }
+        else
+        {
+            hx_buf_add(&text, "_");
+        }
+    }
+    return text.data ? text.data : hx_strdup("_");
+}
+
+/* Lines "name: test" of a libtest listing, as names. */
+static void graph_libtest_names_(const char *ptext, hx_vec *pnames)
+{
+    hx_vec lines = { NULL, 0, 0 };
+    const char *pline;
+    size_t len;
+    int i;
+
+    hx_split_lines(ptext, &lines);
+    for (i = 0; i < lines.count; i++)
+    {
+        pline = (const char *)lines.items[i];
+        len = strlen(pline);
+        if (len > 6 && strcmp(pline + len - 6, ": test") == 0)
+            hx_vec_push(pnames, hx_strndup(pline, len - 6));
+    }
+    hx_vec_free(&lines);
+}
+
+/*
+ * Lists a cargo test binary and writes the result as an hxtests listing,
+ * so the cache and the parser treat both kinds alike. Ignored tests are
+ * left out, as cargo test leaves them out.
+ */
+static char *graph_list_libtest_(const char *path, const char *tmp_dir,
+                                 int binary)
+{
+    hx_vec all = { NULL, 0, 0 };
+    hx_vec ignored = { NULL, 0, 0 };
+    hx_buf out = { NULL, 0, 0 };
+    char *ptext;
+    char *psuite = graph_libtest_suite_(path);
+    char *pname;
+    const char *name;
+    int first = 1;
+    int i;
+    int k;
+    int skip;
+
+    ptext = graph_run_libtest_(path, tmp_dir, binary, 0);
+    graph_libtest_names_(ptext, &all);
+    free(ptext);
+    ptext = graph_run_libtest_(path, tmp_dir, binary, 1);
+    graph_libtest_names_(ptext, &ignored);
+    free(ptext);
+    hx_buf_addf(&out, "{\"hxtests\":%d,\"suite\":", HXCI_PROTOCOL);
+    hx_json_buf_str(&out, psuite);
+    hx_buf_add(&out, ",\"lang\":\"libtest\",\"tests\":[");
+    for (i = 0; i < all.count; i++)
+    {
+        name = (const char *)all.items[i];
+        skip = 0;
+        for (k = 0; k < ignored.count && !skip; k++)
+            skip = strcmp(name, (const char *)ignored.items[k]) == 0;
+        if (skip)
+            continue;
+        pname = graph_libtest_name_(name);
+        hx_buf_add(&out, first ? "\n{\"name\":" : ",\n{\"name\":");
+        first = 0;
+        hx_json_buf_str(&out, pname);
+        hx_buf_add(&out, ",\"run\":");
+        hx_json_buf_str(&out, name);
+        hx_buf_add(&out, ",\"deps\":[]}");
+        free(pname);
+    }
+    hx_buf_add(&out, "]}\n");
+    hx_vec_free(&all);
+    hx_vec_free(&ignored);
+    free(psuite);
+    return out.data;
 }
 
 /* Adds the tests of a --hxci-list output. */
@@ -213,6 +403,8 @@ static char *graph_listing_(hx_graph *pgraph, int binary, const char *tmp_dir,
 
     if (plat_stat(pbin->path, &info) != 0)
         hx_die("cannot read %s", pbin->path);
+    if (pentry && (int)hx_json_num(pentry, "kind", 0) != (int)pbin->kind)
+        old_hash = old_listing = NULL;
     if (old_hash && old_listing &&
         hx_text_ll(hx_json_str(pentry, "size"), -1) == info.size &&
         hx_text_ll(hx_json_str(pentry, "mtime_ns"), -1) == info.mtime_ns &&
@@ -229,15 +421,17 @@ static char *graph_listing_(hx_graph *pgraph, int binary, const char *tmp_dir,
         if (old_hash && old_listing && strcmp(old_hash, hash) == 0)
             ptext = hx_strdup(old_listing);
     }
-    if (!ptext)
+    if (!ptext && pbin->kind == HX_KIND_LIBTEST)
+        ptext = graph_list_libtest_(pbin->path, tmp_dir, binary);
+    else if (!ptext)
         ptext = graph_run_list_(pbin->path, tmp_dir, binary);
     psize = hx_ll_text(info.size);
     pmtime = hx_ll_text(info.mtime_ns);
     hx_buf_add(pnew, pnew->len ? ",\n{\"path\":" : "\n{\"path\":");
     hx_json_buf_str(pnew, pbin->path);
-    hx_buf_addf(pnew, ",\"size\":\"%s\",\"mtime_ns\":\"%s\",\"hash\":\"%s\","
-                      "\"listing\":",
-                psize, pmtime, pbin->hash);
+    hx_buf_addf(pnew, ",\"kind\":%d,\"size\":\"%s\",\"mtime_ns\":\"%s\","
+                      "\"hash\":\"%s\",\"listing\":",
+                (int)pbin->kind, psize, pmtime, pbin->hash);
     hx_json_buf_str(pnew, ptext);
     hx_buf_add(pnew, "}");
     free(psize);
@@ -436,6 +630,8 @@ void hx_graph_discover(hx_graph *pgraph, const hx_config *pconfig,
     {
         pgraph->bins[i].path = hx_strdup((char *)paths.items[i]);
         pgraph->bins[i].table = atoi((const char *)tables.items[i]);
+        pgraph->bins[i].kind =
+            pconfig->binaries[pgraph->bins[i].table].kind;
         ptext = graph_listing_(pgraph, i, tmp_dir, pcache, &entries);
         graph_parse_listing_(pgraph, &cap, i, ptext);
         free(ptext);

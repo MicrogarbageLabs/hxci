@@ -189,6 +189,44 @@ static void sched_classify_(hx_test *ptest, const plat_exit *presult,
     }
 }
 
+/*
+ * A cargo test binary exits 0 when its tests passed and 101 when one
+ * failed. Exit 0 also covers "no test matched", so the log must say that
+ * one test passed.
+ */
+static void sched_classify_libtest_(hx_test *ptest, const plat_exit *presult,
+                                    const char *log_path)
+{
+    char text[64];
+    char *plog;
+
+    plat_exit_text(presult, text, sizeof text);
+    if (!presult->signaled && presult->code == 0)
+    {
+        plog = hx_read_file(log_path, NULL);
+        if (plog && strstr(plog, "test result: ok. 1 passed"))
+        {
+            ptest->status = HX_PASS;
+        }
+        else
+        {
+            ptest->status = HX_ERROR;
+            ptest->detail = hx_strdup("no test ran: renamed, or ignored?");
+        }
+        free(plog);
+    }
+    else if (!presult->signaled && presult->code == 101)
+    {
+        ptest->status = HX_FAIL;
+        ptest->detail = hx_strdup("test failed");
+    }
+    else
+    {
+        ptest->status = HX_CRASH;
+        ptest->detail = hx_strdup(text);
+    }
+}
+
 /* -- running one test ---------------------------------------------------- */
 
 /* A stored pass for the test's key: take it instead of running. */
@@ -218,7 +256,7 @@ static void sched_execute_(hx_sched *psched, hx_test *ptest)
     const hx_run *prun = psched->run;
     hx_graph *pgraph = psched->graph;
     const hx_test *pdep;
-    const char *argv[4];
+    const char *argv[8];
     hx_vec env = { NULL, 0, 0 };
     plat_spawn_opts opts;
     plat_exit result;
@@ -257,9 +295,21 @@ static void sched_execute_(hx_sched *psched, hx_test *ptest)
     }
     hx_vec_push(&env, NULL);
     argv[0] = pgraph->bins[ptest->binary].path;
-    argv[1] = "--hxci-run";
-    argv[2] = ptest->id;
-    argv[3] = NULL;
+    if (pgraph->bins[ptest->binary].kind == HX_KIND_LIBTEST)
+    {
+        /* One test, exactly; its output straight into the log. */
+        argv[1] = ptest->run_name ? ptest->run_name : ptest->name;
+        argv[2] = "--exact";
+        argv[3] = "--test-threads=1";
+        argv[4] = "--nocapture";
+        argv[5] = NULL;
+    }
+    else
+    {
+        argv[1] = "--hxci-run";
+        argv[2] = ptest->id;
+        argv[3] = NULL;
+    }
     memset(&opts, 0, sizeof opts);
     opts.argv = argv;
     opts.env = (const char *const *)env.items;
@@ -301,7 +351,10 @@ static void sched_execute_(hx_sched *psched, hx_test *ptest)
     }
     else
     {
-        sched_classify_(ptest, &result, &end);
+        if (pgraph->bins[ptest->binary].kind == HX_KIND_LIBTEST)
+            sched_classify_libtest_(ptest, &result, log_path);
+        else
+            sched_classify_(ptest, &result, &end);
     }
     if (ptest->status != HX_PASS)
         sched_log_tail_(ptest, log_path);

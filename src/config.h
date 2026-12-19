@@ -11,15 +11,25 @@
  *
  *     [[binaries]]
  *     glob = "build/tests/run_tests_*"
+ *     kind = "hxtests"            # or "libtest": plain cargo test binaries
  *     depfiles = "build/obj/x.d"  # a glob: Make-style or MSVC JSON
  */
 #ifndef HXCI_CONFIG_H
 #define HXCI_CONFIG_H
 
+typedef enum hx_kind
+{
+    HX_KIND_HXTESTS,
+
+    /* A Rust test binary built by cargo's own harness (libtest). */
+    HX_KIND_LIBTEST
+} hx_kind;
+
 typedef struct hx_config_binary
 {
     char *glob;
     char *depfiles;
+    hx_kind kind;
     int line;
 } hx_config_binary;
 

@@ -27,6 +27,7 @@ build()
 echo "== $CC: $($CC --version | head -n 1)"
 build hxci src/main.c src/config.c src/glob.c src/graph.c src/json.c \
     src/runs.c src/sched.c src/util.c src/cache.c src/impact.c src/sha256.c \
+    src/manage.c \
     src/plat_posix.c -pthread
 build fixture tests/harness/fixture_a.c tests/harness/fixture_b.c
 build fixture_crash tests/harness/fixture_crash.c
@@ -45,6 +46,8 @@ if command -v cargo > /dev/null 2>&1; then
     echo "== $(cargo --version)"
     cargo build --release --offline --manifest-path rust/Cargo.toml \
         --target-dir "$OUT/cargo"
+    cargo build --release --offline --manifest-path rust/Cargo.toml \
+        --target-dir "$OUT/cargo" -p hxtests-fixtures --test libtest_demo
     mkdir -p "$OUT/runner/rust/bad"
     for name in run_tests_rs run_tests_rscrash run_tests_rscycle; do
         dest="$OUT/runner/rust"
@@ -53,6 +56,13 @@ if command -v cargo > /dev/null 2>&1; then
             [ -f "$file" ] && cp "$file" "$dest/"
         done
     done
+
+    # A plain cargo test binary keeps cargo's "-<hash>" name: hxci strips it.
+    rm -rf "$OUT/runner/libtest"
+    mkdir -p "$OUT/runner/libtest"
+    newest=$(ls -t "$OUT/cargo/release/deps/"libtest_demo-* | grep -v '\.d$' |
+             grep -v '\.pdb$' | head -n 1)
+    cp "$newest" "$OUT/runner/libtest/"
 else
     echo "== cargo: not found, Rust skipped"
 fi
@@ -65,5 +75,5 @@ status=0
 echo "== harness self-test"
 (cd "$OUT" && ./check) || status=1
 echo "== runner self-test"
-(cd "$OUT/runner" && rm -rf hxci_temp cr_tmp cr_tmp_ff cr_cache cr_trim cr_rcache .git src deps deps3 deps4 rendezvous_*.txt && ./check_runner) || status=1
+(cd "$OUT/runner" && rm -rf hxci_temp cr_tmp cr_tmp_ff cr_cache cr_trim cr_rcache cr_m6 .git src deps deps3 deps4 rendezvous_*.txt && ./check_runner) || status=1
 exit $status

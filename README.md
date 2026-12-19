@@ -47,7 +47,8 @@ hxtests::main!();
 ## Parts
 
 - `include/hxtests.h`: the C harness, one header, C99.
-- `rust/hxtests`: the Rust harness (no dependencies).
+- `rust/hxtests`: the Rust harness (no dependencies). Plain `cargo test`
+  binaries also run under hxci, unchanged (`kind = "libtest"`).
 - `src/`: the `hxci` runner, C99 with a small Windows/POSIX layer.
 - `docs/design.md`: how it all works, and what is still planned.
 

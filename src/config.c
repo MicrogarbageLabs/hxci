@@ -194,8 +194,19 @@ static void cfg_set_(hx_config *pconfig, int binary, int line,
         pbinary->glob = hx_strdup(cfg_string_(path, line, key, pvalue));
     else if (strcmp(key, "depfiles") == 0)
         pbinary->depfiles = hx_strdup(cfg_string_(path, line, key, pvalue));
+    else if (strcmp(key, "kind") == 0)
+    {
+        if (strcmp(cfg_string_(path, line, key, pvalue), "hxtests") == 0)
+            pbinary->kind = HX_KIND_HXTESTS;
+        else if (strcmp(pvalue->text, "libtest") == 0)
+            pbinary->kind = HX_KIND_LIBTEST;
+        else
+            hx_die("%s:%d: kind is \"hxtests\" or \"libtest\", not '%s'",
+                   path, line, pvalue->text);
+    }
     else
-        hx_die("%s:%d: unknown key '%s' in [[binaries]] (glob, depfiles)",
+        hx_die("%s:%d: unknown key '%s' in [[binaries]] (glob, depfiles, "
+               "kind)",
                path, line, key);
 }
 

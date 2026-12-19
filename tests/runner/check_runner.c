@@ -252,6 +252,23 @@ static void cr_file(const char *path, int want)
     cr_that(cr_exists(path) == want, line, NULL);
 }
 
+/* Name of the latest run under <temp>/hxci_temp. */
+static void cr_last_run_in(const char *temp, char *out, size_t size)
+{
+    char path[512];
+    char *ptext;
+    size_t len;
+
+    snprintf(path, sizeof path, "%s/hxci_temp/last_run.txt", temp);
+    ptext = cr_slurp(path);
+    len = strcspn(ptext, "\r\n");
+    if (len >= size)
+        len = size - 1;
+    memcpy(out, ptext, len);
+    out[len] = '\0';
+    free(ptext);
+}
+
 /* Name of the latest run, from hxci_temp/last_run.txt. */
 static void cr_last_run(char *out, size_t size)
 {
@@ -1067,6 +1084,211 @@ static void cr_rust(void)
     free(ptext);
 }
 
+/* Is there a file in dir whose name starts with prefix? */
+static int cr_dir_has(const char *dir, const char *prefix)
+{
+    char line[512];
+    char *ptext;
+    int found;
+
+#if defined(_WIN32)
+    snprintf(line, sizeof line, "dir /b \"%s\" > cr_dir.txt 2>&1", dir);
+#else
+    snprintf(line, sizeof line, "ls '%s' > cr_dir.txt 2>&1", dir);
+#endif
+    if (system(line) != 0)
+        return 0;
+    ptext = cr_slurp("cr_dir.txt");
+    found = strstr(ptext, prefix) != NULL;
+    free(ptext);
+    return found;
+}
+
+/* Plain cargo test binaries (kind = "libtest"). */
+static void cr_libtest(void)
+{
+    char *ptext;
+
+    if (!cr_dir_has("libtest", "libtest_demo-"))
+    {
+        printf("skipped: libtest checks (no cargo)\n");
+        return;
+    }
+    cr_exit(cr_run("--config libtest.toml list", "cr_lt_list.txt"), 0,
+            "libtest list");
+    ptext = cr_slurp("cr_lt_list.txt");
+    cr_has(ptext, "libtest_demo/adds");
+    cr_has(ptext, "libtest_demo/nested.works");
+    cr_has(ptext, "libtest_demo/should_panic");
+    cr_lacks(ptext, "ignored");
+    cr_lacks(ptext, "?:0");
+    free(ptext);
+
+    cr_exit(cr_run("--config libtest.toml --temp cr_m6 run libtest_demo/",
+                   "cr_lt_run.txt"),
+            1, "libtest run");
+    ptext = cr_slurp("cr_lt_run.txt");
+    cr_has(ptext, "PASS    libtest_demo/adds");
+    cr_has(ptext, "PASS    libtest_demo/should_panic");
+    cr_has(ptext, "FAIL    libtest_demo/nested.fails (test failed");
+    cr_has(ptext, "one is not two");
+    cr_has(ptext, "hxci: 3 passed, 1 failed (");
+    free(ptext);
+
+    cr_exit(cr_run("--config libtest.toml --temp cr_m6 run libtest_demo/",
+                   "cr_lt_run2.txt"),
+            1, "libtest run, cached");
+    ptext = cr_slurp("cr_lt_run2.txt");
+    cr_has(ptext, "hxci: 0 passed, 3 cached, 1 failed (");
+    free(ptext);
+
+    /* A name the binary no longer has: exit 0, but no test ran. */
+    cr_that(cr_patch("cr_m6/hxci_temp/cache/graph.json",
+                     "\\\"run\\\":\\\"adds\\\"",
+                     "\\\"run\\\":\\\"addz\\\""),
+            "graph.json holds the libtest listing", NULL);
+    cr_exit(cr_run("--config libtest.toml --temp cr_m6 run --no-cache "
+                   "libtest_demo/adds",
+                   "cr_lt_gone.txt"),
+            1, "libtest, no test ran");
+    ptext = cr_slurp("cr_lt_gone.txt");
+    cr_has(ptext, "ERROR   libtest_demo/adds (no test ran: renamed, or ignored?");
+    free(ptext);
+
+    cr_exit(cr_run("--config libtest.toml run --inproc libtest_demo/nested.works",
+                   "cr_lt_inproc.txt"),
+            0, "libtest --inproc");
+    ptext = cr_slurp("cr_lt_inproc.txt");
+    cr_has(ptext, "test nested::works ... ok");
+    cr_has(ptext, "test result: ok. 1 passed");
+    free(ptext);
+}
+
+/* graph and graph --dot, coloured by the last run. */
+static void cr_graph(void)
+{
+    char *ptext;
+
+    cr_exit(cr_run("graph beta/", "cr_graph.txt"), 0, "graph");
+    ptext = cr_slurp("cr_graph.txt");
+    cr_has(ptext, "0     alpha/setup");
+    cr_has(ptext, "1     beta/needs_alpha");
+    cr_has(ptext, " alpha/setup");
+    cr_has(ptext, "hxci: 5 tests, longest chain 2");
+    free(ptext);
+
+    cr_run("--temp cr_m6 run beta/", "cr_graph_run.txt");
+    cr_exit(cr_run("--temp cr_m6 graph --dot beta/", "cr_graph_dot.txt"), 0,
+            "graph --dot");
+    ptext = cr_slurp("cr_graph_dot.txt");
+    cr_has(ptext, "digraph hxci {");
+    cr_has(ptext, "subgraph \"cluster_beta\"");
+    cr_has(ptext, "\"alpha/setup\" -> \"beta/needs_alpha\";");
+    cr_has(ptext, "\"beta/plain\" [label=\"plain\", fillcolor=\"#b7e4b0\"]");
+    cr_has(ptext, "\"alpha/fails\" [label=\"fails\", fillcolor=\"#f4a6a0\"]");
+    cr_has(ptext, "\"beta/needs_fail\" [label=\"needs_fail\", "
+                  "fillcolor=\"#dddddd\"]");
+    free(ptext);
+    cr_exit(cr_run("list --dot", "cr_graph_bad.txt"), 2, "--dot without graph");
+}
+
+/* runs, pin, unpin and clean, in their own temp folder. */
+static void cr_manage(void)
+{
+    char first[128];
+    char last[128];
+    char path[512];
+    char *ptext;
+
+    cr_run("--temp cr_m6/m run beta/plain", "cr_m_run.txt");
+    cr_last_run_in("cr_m6/m", first, sizeof first);
+    cr_run("--temp cr_m6/m run beta/plain", "cr_m_run.txt");
+    cr_last_run_in("cr_m6/m", last, sizeof last);
+
+    cr_exit(cr_run("--temp cr_m6/m runs", "cr_m_runs.txt"), 0, "runs");
+    ptext = cr_slurp("cr_m_runs.txt");
+    cr_has(ptext, "hxci: 2 runs, 0 pinned");
+    cr_has(ptext, "1 passed  (last)");
+    free(ptext);
+
+    cr_exit(cr_run("--temp cr_m6/m pin", "cr_m_pin.txt"), 0, "pin");
+    ptext = cr_slurp("cr_m_pin.txt");
+    cr_has(ptext, "hxci: pinned ");
+    cr_has(ptext, last);
+    free(ptext);
+    cr_exit(cr_run("--temp cr_m6/m pin no-such-run", "cr_m_pin2.txt"), 2,
+            "pin an unknown run");
+    cr_exit(cr_run("--temp cr_m6/m runs", "cr_m_runs.txt"), 0, "runs again");
+    ptext = cr_slurp("cr_m_runs.txt");
+    cr_has(ptext, "hxci: 2 runs, 1 pinned");
+    free(ptext);
+
+    /* A run left behind by a process that is gone. */
+    cr_mkdir("cr_m6/m/hxci_temp/runs/00000000-000000-000-dead");
+    cr_write("cr_m6/m/hxci_temp/runs/00000000-000000-000-dead/running.lock",
+             "0\n");
+    cr_exit(cr_run("--temp cr_m6/m runs", "cr_m_runs.txt"), 0, "runs, stale");
+    ptext = cr_slurp("cr_m_runs.txt");
+    cr_has(ptext, "stale");
+    free(ptext);
+    cr_exit(cr_run("--temp cr_m6/m clean", "cr_m_clean.txt"), 0, "clean");
+    ptext = cr_slurp("cr_m_clean.txt");
+    cr_has(ptext, "hxci: removed 1 run; kept 1 pinned or running");
+    free(ptext);
+    cr_file("cr_m6/m/hxci_temp/runs/00000000-000000-000-dead/running.lock", 0);
+    snprintf(path, sizeof path, "cr_m6/m/hxci_temp/runs/%s/summary.json",
+             first);
+    cr_file(path, 1);
+
+    cr_exit(cr_run("--temp cr_m6/m clean --all", "cr_m_clean.txt"), 0,
+            "clean --all");
+    ptext = cr_slurp("cr_m_clean.txt");
+    cr_has(ptext, "hxci: removed 1 run, the cache, durations; kept 1 pinned");
+    free(ptext);
+    cr_file(path, 0);
+    snprintf(path, sizeof path, "cr_m6/m/hxci_temp/runs/%s/summary.json", last);
+    cr_file(path, 1);
+
+    cr_exit(cr_run2("--temp cr_m6/m unpin last", "cr_m_unpin.txt", NULL), 0,
+            "unpin");
+    ptext = cr_slurp("cr_m_unpin.txt");
+    cr_has(ptext, "hxci: unpinned ");
+    free(ptext);
+    cr_exit(cr_run("--temp cr_m6/m unpin", "cr_m_unpin2.txt"), 2,
+            "unpin needs a run");
+    cr_exit(cr_run("--temp cr_m6/m clean --dot", "cr_m_bad.txt"), 2,
+            "clean --dot");
+}
+
+/* The warning about a hxci_temp that git does not ignore. */
+static void cr_git_warning(void)
+{
+    char *ptext;
+
+    if (system("git --version > cr_git.txt 2>&1") != 0 ||
+        !cr_exists(".git/HEAD"))
+    {
+        printf("skipped: git warning checks (no git)\n");
+        return;
+    }
+    /* runner/.gitignore ignores everything but src/ and deps/. */
+    cr_rmtree("src/gw");
+    cr_run("--temp src/gw list", "cr_gw1.txt");
+    ptext = cr_slurp("cr_gw1.txt");
+    cr_has(ptext, "is in a git work tree but not ignored; add hxci_temp/ to "
+                  ".gitignore");
+    free(ptext);
+    cr_run("--temp src/gw list", "cr_gw2.txt");
+    ptext = cr_slurp("cr_gw2.txt");
+    cr_lacks(ptext, "warning");
+    free(ptext);
+    cr_run("--temp cr_m6/gw list", "cr_gw3.txt");
+    ptext = cr_slurp("cr_gw3.txt");
+    cr_lacks(ptext, "warning");
+    free(ptext);
+    cr_rmtree("src/gw");
+}
+
 /* keep_runs = 3 in hxci.toml. */
 static void cr_retention(void)
 {
@@ -1134,6 +1356,9 @@ int main(void)
                           "glob = \"run_tests_*\"\n"
                           "[[binaries]]\n"
                           "glob = \"rust/run_tests_*\"\n");
+    cr_write("libtest.toml", "[[binaries]]\n"
+                             "glob = \"libtest/libtest_demo-*\"\n"
+                             "kind = \"libtest\"\n");
     cr_write("rust_cache.toml", "[[binaries]]\n"
                                 "glob = \"run_tests_*\"\n"
                                 "[[binaries]]\n"
@@ -1178,6 +1403,7 @@ int main(void)
     cr_rmtree("cr_cache");
     cr_rmtree("cr_trim");
     cr_rmtree("cr_rcache");
+    cr_rmtree("cr_m6");
 
     /* Matches the glob but is not a program: discovery must skip it. */
     cr_write("run_tests_readme.txt", "not a test binary\n");
@@ -1192,6 +1418,10 @@ int main(void)
     cr_affected_git();
     cr_impact_cache();
     cr_rust();
+    cr_libtest();
+    cr_graph();
+    cr_manage();
+    cr_git_warning();
     cr_retention();
     printf("check_runner: %d of %d checks passed\n", cr_count - cr_failures,
            cr_count);

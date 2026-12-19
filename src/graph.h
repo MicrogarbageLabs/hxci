@@ -33,6 +33,7 @@ typedef struct hx_binary
     /* SHA-256 of the file; the [[binaries]] table that found it. */
     char *hash;
     int table;
+    hx_kind kind;
 } hx_binary;
 
 typedef struct hx_test
@@ -40,6 +41,10 @@ typedef struct hx_test
     char *id;
     char *suite;
     char *name;
+
+    /* The name to pass the binary when it differs ("mod::test" for libtest
+     * where the id says "mod.test"), or NULL. */
+    char *run_name;
     char *file;
     int line;
     int binary;
