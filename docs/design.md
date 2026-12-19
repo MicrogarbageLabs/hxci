@@ -736,8 +736,14 @@ commits"), nightly scheduling, and notifications stay in the CI server.
 macOS (clang), and `build.ps1` on Windows (MinGW gcc and MSVC builds of
 hxci, Rust from the runner: the MSVC target), on every push and pull
 request. The runners have Rust and git, so the Rust, libtest, `--since`
-and `.gitignore` checks run too. Not covered there: Cygwin (checked by
-hand).
+and `.gitignore` checks run too: 83 harness and 340 runner checks in
+every job. Not covered there: Cygwin (checked by hand), and break mode
+with a real debugger attached.
+
+macOS note: `hxtests.h` detects a debugger with `sysctl`, which needs
+BSD types that `_POSIX_C_SOURCE` / `_XOPEN_SOURCE` hide. In a file
+that defines either without `_DARWIN_C_SOURCE`, the check is left out
+and break mode behaves like print.
 
 ---
 
@@ -748,8 +754,7 @@ hand).
    `--hxci-list` / `--hxci-run` protocol. Self-tests pass on MinGW gcc 16
    (`-std=c99 -Wpedantic -Werror`) and MSVC 14.50 (default C mode, `/W4
    /WX /O2 /Gw /OPT:REF`). Since milestone 2 also on Linux (Ubuntu gcc
-   15, via WSL) and Cygwin gcc 13. macOS not yet built; its debugger
-   check is untested.
+   15, via WSL) and Cygwin gcc 13. macOS (clang) since the CI of 2026-12-19.
 2. **Runner core** (DONE 2026-12-17): config, discovery, graph
    validation, ready-queue scheduler with `-j`, child processes with
    timeouts and crash capture, temp layout and retention, console output,
@@ -786,7 +791,9 @@ hand).
    Verified with Rust 1.95 from MSYS2 UCRT64 (`x86_64-pc-windows-gnu`,
    registration through `.CRT$XCU`; run by both the gcc and MSVC builds
    of hxci) and Rust 1.91 on Cygwin (`x86_64-pc-cygwin`, `.ctors`). Not
-   yet verified: the MSVC, Linux and Apple targets. On Windows,
+   yet verified then: the MSVC, Linux and Apple targets; all three pass
+   in CI since 2026-12-19 (`.CRT$XCU`, `.init_array`,
+   `__mod_init_func`). On Windows,
    `std::process::abort` is a fail-fast exit, not a signal: standalone
    prints no `CRASH` line, and hxci reports `CRASH` from the exit code.
    The C-to-Rust test caught a real difference worth knowing: C files
