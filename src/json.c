@@ -462,7 +462,7 @@ void hx_json_buf_str(hx_buf *pbuf, const char *text)
             hx_buf_add(pbuf, "\\t");
         else if (*pscan < 0x20)
         {
-            sprintf(escape, "\\u%04x", *pscan);
+            snprintf(escape, sizeof escape, "\\u%04x", *pscan);
             hx_buf_add(pbuf, escape);
         }
         else

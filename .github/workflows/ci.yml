@@ -1,0 +1,53 @@
+# Builds hxci and runs its self-tests (tests/harness/check.c and
+# tests/runner/check_runner.c) on every push and pull request. The runners
+# have Rust, so the Rust harness and plain cargo test checks run too.
+name: ci
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  posix:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux gcc
+            os: ubuntu-latest
+            cc: gcc
+          - name: Linux clang
+            os: ubuntu-latest
+            cc: clang
+          - name: macOS clang
+            os: macos-latest
+            cc: clang
+    steps:
+      - uses: actions/checkout@v4
+      - name: Versions
+        run: |
+          ${{ matrix.cc }} --version
+          cargo --version || true
+          git --version
+      - name: Build and self-test
+        env:
+          CC: ${{ matrix.cc }}
+        run: ./build.sh
+
+  windows:
+    name: Windows (MinGW gcc, MSVC, Rust)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Versions
+        shell: powershell
+        run: |
+          gcc --version
+          cargo --version
+          rustc -vV
+      - name: Build and self-test
+        shell: powershell
+        run: .\build.ps1

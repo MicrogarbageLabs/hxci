@@ -385,6 +385,7 @@ int plat_rmtree(const char *path)
     struct dirent *pentry;
     DIR *pdir;
     char *pchild;
+    size_t size;
     int result = 0;
 
     if (lstat(path, &info) != 0)
@@ -399,13 +400,14 @@ int plat_rmtree(const char *path)
         if (strcmp(pentry->d_name, ".") == 0 ||
             strcmp(pentry->d_name, "..") == 0)
             continue;
-        pchild = (char *)malloc(strlen(path) + strlen(pentry->d_name) + 2);
+        size = strlen(path) + strlen(pentry->d_name) + 2;
+        pchild = (char *)malloc(size);
         if (!pchild)
         {
             result = -1;
             break;
         }
-        sprintf(pchild, "%s/%s", path, pentry->d_name);
+        snprintf(pchild, size, "%s/%s", path, pentry->d_name);
         if (plat_rmtree(pchild) != 0)
             result = -1;
         free(pchild);
@@ -421,6 +423,7 @@ int plat_list_dir(const char *path, plat_dir_fn fn, void *puser)
     struct dirent *pentry;
     DIR *pdir = opendir(path);
     char *pchild;
+    size_t size;
     int is_dir;
 
     if (!pdir)
@@ -430,10 +433,11 @@ int plat_list_dir(const char *path, plat_dir_fn fn, void *puser)
         if (strcmp(pentry->d_name, ".") == 0 ||
             strcmp(pentry->d_name, "..") == 0)
             continue;
-        pchild = (char *)malloc(strlen(path) + strlen(pentry->d_name) + 2);
+        size = strlen(path) + strlen(pentry->d_name) + 2;
+        pchild = (char *)malloc(size);
         if (!pchild)
             break;
-        sprintf(pchild, "%s/%s", path, pentry->d_name);
+        snprintf(pchild, size, "%s/%s", path, pentry->d_name);
         is_dir = plat_is_dir(pchild);
         free(pchild);
         if (!fn(pentry->d_name, is_dir, puser))
