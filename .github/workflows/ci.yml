@@ -20,12 +20,15 @@ jobs:
           - name: Linux gcc
             os: ubuntu-latest
             cc: gcc
+            debugger: gdb
           - name: Linux clang
             os: ubuntu-latest
             cc: clang
+            debugger: gdb
           - name: macOS clang
             os: macos-latest
             cc: clang
+            debugger: lldb
     steps:
       - uses: actions/checkout@v4
       - name: Versions
@@ -37,6 +40,16 @@ jobs:
         env:
           CC: ${{ matrix.cc }}
         run: ./build.sh
+      - name: Install gdb
+        if: matrix.debugger == 'gdb'
+        run: sudo apt-get install -y gdb
+      - name: Break mode under ${{ matrix.debugger }}
+        run: |
+          mkdir -p build/debugger
+          ${{ matrix.cc }} -std=c99 -g -O0 -Iinclude -o build/debugger/dbg_break tests/debugger/dbg_break.c
+          cargo build --offline --manifest-path rust/Cargo.toml -p hxtests-fixtures --bin run_tests_dbg --target-dir build/debugger/cargo
+          tests/debugger/check_break.sh ${{ matrix.debugger }} build/debugger/dbg_break tests/debugger/dbg_break.c
+          tests/debugger/check_break.sh ${{ matrix.debugger }} build/debugger/cargo/debug/run_tests_dbg rust/fixtures/src/dbg.rs
 
   windows:
     name: Windows (MinGW gcc, MSVC, Rust)
@@ -52,6 +65,9 @@ jobs:
       - name: Build and self-test
         shell: powershell
         run: .\build.ps1
+      - name: Break mode under cdb
+        shell: powershell
+        run: .\tests\debugger\check_break.ps1
 
   # Cygwin's own gcc and Rust (the x86_64-pc-cygwin target), through
   # build.sh: hxci's POSIX layer on a Windows kernel, and the .ctors
@@ -69,7 +85,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: cygwin/cygwin-install-action@v4
         with:
-          packages: gcc-core git cargo rustc
+          packages: gcc-core git cargo rustc gdb
       - name: Versions
         run: |
           export PATH=/usr/local/bin:/usr/bin:$PATH
@@ -81,3 +97,11 @@ jobs:
         run: |
           export PATH=/usr/local/bin:/usr/bin:$PATH
           CC=gcc ./build.sh
+      - name: Break mode under gdb
+        run: |
+          export PATH=/usr/local/bin:/usr/bin:$PATH
+          mkdir -p build/debugger
+          gcc -std=c99 -g -O0 -Iinclude -o build/debugger/dbg_break tests/debugger/dbg_break.c
+          cargo build --offline --manifest-path rust/Cargo.toml -p hxtests-fixtures --bin run_tests_dbg --target-dir build/debugger/cargo
+          sh tests/debugger/check_break.sh gdb build/debugger/dbg_break.exe tests/debugger/dbg_break.c
+          sh tests/debugger/check_break.sh gdb build/debugger/cargo/debug/run_tests_dbg.exe rust/fixtures/src/dbg.rs

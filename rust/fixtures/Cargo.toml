@@ -24,3 +24,7 @@ path = "src/rscycle.rs"
 [[test]]
 name = "libtest_demo"
 path = "tests/libtest_demo.rs"
+
+[[bin]]
+name = "run_tests_dbg"
+path = "src/dbg.rs"

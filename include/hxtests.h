@@ -159,13 +159,18 @@ void hxtests_debugbreak_(void);
         return hxtests_run(); \
     }
 
-/* Break into the debugger at the failing assert's own line. */
+/*
+ * Break into the debugger at the failing assert's own line. On x86 the
+ * trap leaves the program counter after int3; the nop keeps it inside the
+ * assert's code, so gdb and lldb show the assert's line, not the next one.
+ */
 #if defined(_MSC_VER)
 #define HXTESTS_DEBUGBREAK_() __debugbreak()
+#elif (defined(__GNUC__) || defined(__clang__)) && \
+    (defined(__i386__) || defined(__x86_64__))
+#define HXTESTS_DEBUGBREAK_() __asm__ volatile("int3\n\tnop")
 #elif defined(__clang__)
 #define HXTESTS_DEBUGBREAK_() __builtin_debugtrap()
-#elif defined(__GNUC__) && (defined(__i386__) || defined(__x86_64__))
-#define HXTESTS_DEBUGBREAK_() __asm__ volatile("int3")
 #else
 #define HXTESTS_DEBUGBREAK_() hxtests_debugbreak_()
 #endif
@@ -266,6 +271,10 @@ __declspec(dllimport) unsigned long __stdcall GetFullPathNameW(
 #else
 #include <sys/stat.h>
 #include <sys/types.h>
+#if defined(__CYGWIN__)
+/* Cygwin's gdb is a Windows debugger: ask Windows. */
+__declspec(dllimport) int __stdcall IsDebuggerPresent(void);
+#endif
 
 /*
  * macOS: the debugger check needs BSD types that _POSIX_C_SOURCE or
@@ -340,7 +349,7 @@ static jmp_buf hxtests_stop_jump_;
 
 static int hxtests_debugger_present_(void)
 {
-#if defined(_WIN32)
+#if defined(_WIN32) || defined(__CYGWIN__)
     return IsDebuggerPresent() != 0;
 #elif defined(HXTESTS_APPLE_DEBUGGER_)
     int mib[4];

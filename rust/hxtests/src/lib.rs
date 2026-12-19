@@ -454,7 +454,38 @@ fn debugger_present() -> bool {
         .unwrap_or(false)
 }
 
-#[cfg(not(any(windows, target_os = "cygwin", target_os = "linux", target_os = "android")))]
+#[cfg(target_vendor = "apple")]
+fn debugger_present() -> bool {
+    // sysctl(KERN_PROC_PID) fills a struct kinfo_proc: 648 bytes on every
+    // 64-bit Apple target, with kp_proc.p_flag (an i32) at offset 32.
+    const CTL_KERN: i32 = 1;
+    const KERN_PROC: i32 = 14;
+    const KERN_PROC_PID: i32 = 1;
+    const P_TRACED: i32 = 0x800;
+    const SIZE: usize = 648;
+    const P_FLAG: usize = 32;
+    extern "C" {
+        fn sysctl(name: *mut i32, namelen: u32, oldp: *mut u8, oldlenp: *mut usize,
+                  newp: *mut u8, newlen: usize) -> i32;
+    }
+    let mut mib = [CTL_KERN, KERN_PROC, KERN_PROC_PID, std::process::id() as i32];
+    let mut info = [0u8; SIZE];
+    let mut size = SIZE;
+    // SAFETY: mib holds 4 ints; info and size describe a writable buffer
+    // that sysctl fills up to size bytes; no new value is set.
+    let rc = unsafe {
+        sysctl(mib.as_mut_ptr(), 4, info.as_mut_ptr(), &mut size, std::ptr::null_mut(), 0)
+    };
+    if rc != 0 || size < P_FLAG + 4 {
+        return false;
+    }
+    let flag = i32::from_ne_bytes([info[P_FLAG], info[P_FLAG + 1], info[P_FLAG + 2],
+                                   info[P_FLAG + 3]]);
+    flag & P_TRACED != 0
+}
+
+#[cfg(not(any(windows, target_os = "cygwin", target_os = "linux", target_os = "android",
+              target_vendor = "apple")))]
 fn debugger_present() -> bool {
     false
 }
@@ -465,7 +496,8 @@ fn debug_break() {
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     // SAFETY: a breakpoint trap, only reached with a debugger attached.
     unsafe {
-        std::arch::asm!("int3");
+        // The nop keeps the program counter inside the caller's line.
+        std::arch::asm!("int3", "nop");
     }
     #[cfg(target_arch = "aarch64")]
     // SAFETY: as above.
