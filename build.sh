@@ -33,6 +33,7 @@ build fixture tests/harness/fixture_a.c tests/harness/fixture_b.c
 build fixture_crash tests/harness/fixture_crash.c
 build fixture_cycle tests/harness/fixture_cycle.c
 build fixture_unknown tests/harness/fixture_unknown.c
+build fixture_retries tests/harness/fixture_retries.c
 build fixture_dup tests/harness/dup_a.c tests/harness/dup_b.c
 build check tests/harness/check.c
 build runner/run_tests_alpha tests/runner/r_alpha.c
@@ -82,5 +83,5 @@ status=0
 echo "== harness self-test"
 (cd "$OUT" && ./check) || status=1
 echo "== runner self-test"
-(cd "$OUT/runner" && rm -rf hxci_temp cr_tmp cr_tmp_ff cr_cache cr_trim cr_rcache cr_m6 .git src deps deps3 deps4 rendezvous_*.txt && ./check_runner) || status=1
+(cd "$OUT/runner" && rm -rf hxci_temp cr_tmp cr_tmp_ff cr_cache cr_trim cr_rcache cr_m6 cr_m7 .git src deps deps3 deps4 rendezvous_*.txt && ./check_runner) || status=1
 exit $status

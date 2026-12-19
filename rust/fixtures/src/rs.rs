@@ -79,6 +79,23 @@ fn notes() {
     check!(true);
 }
 
+/// Under hxci, fails its first attempt (runs counted in a file that
+/// check_runner deletes first) and passes the retry. On its own it passes.
+#[hxtest(retries = 1)]
+fn flaky_rs() {
+    if std::env::var_os("HXCI_EVENTS").is_none() {
+        check!(true);
+        return;
+    }
+    let path = "cr_flaky_rs.txt";
+    let count: u32 = fs::read_to_string(path)
+        .ok()
+        .and_then(|text| text.trim().parse().ok())
+        .unwrap_or(0);
+    let _ = fs::write(path, format!("{}\n", count + 1));
+    check!(count >= 1);
+}
+
 #[hxtest]
 fn undeclared_dep_dir() {
     let _ = hxtests::dep_dir("passes");

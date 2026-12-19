@@ -58,7 +58,8 @@ Non-goals:
 - Building code. The caller builds the test binaries, then runs hxci.
 - Scheduling, commit batching, notifications, dashboards (CI server).
 - Mocking and fixtures beyond test dependencies and output directories.
-- Benchmarks (maybe later; see §14).
+- Benchmarks (§14).
+- Sharing a live cache between machines (§14).
 
 ---
 
@@ -159,6 +160,7 @@ Record fields (all optional except name and function):
 | `.lock` | none | Named exclusive resource; at most one holder runs at a time. |
 | `.outputs` | false | Other tests read this test's output directory; the result cache keeps it (§10). |
 | `.inputs` | none | Extra data files (globs, relative to the `hxci.toml` directory) that feed the result cache key and `affected`. |
+| `.retries` | 0 | Extra attempts under hxci after a failure, crash or timeout (0 to 3); a pass on a retry is `FLAKY` (§14). |
 | `.suite` | binary's | Overrides the suite name. |
 
 `HXTESTS_MAIN()` expands to a `main` that calls the two public entry
@@ -201,7 +203,7 @@ hxtests::main!();                  // or hxtests::main!(suite = "net");
 
 Options are those of the C table: `deps = [..]`, `timeout_ms`, `slots`,
 `lock = ".."`, `outputs` (or `outputs = true/false`), `inputs = [..]`,
-`suite = ".."`. A test is a plain `fn name()`; async, generic or
+`suite = ".."`, `retries`. A test is a plain `fn name()`; async, generic or
 argument-taking functions are compile errors. Asserts: `check!`,
 `check_eq!`, `check_ne!`, `check_near!` record and carry on; the
 `require*` forms end the test. `check_eq!` takes anything `PartialEq +
@@ -661,6 +663,7 @@ hxci run [selector...]            run selection + dependencies
     --junit <file>                also write JUnit XML
     --json                        summary JSON to stdout, lines to stderr
     --fail-fast                   stop scheduling after first failure
+    --strict                      a FLAKY test fails the run
 hxci affected [--since <rev> | --changed <file>] [selector...]
                                   affected ids on stdout, run nothing
 hxci runs                         kept runs, state, results
@@ -672,8 +675,9 @@ Selectors: a test id (`net/net_roundtrip`), a bare name (in any suite),
 a suite (`net/`), or a glob (`net/*trip*`, matched against the id). A
 selector that matches nothing is an error.
 
-Exit codes: `0` all selected tests passed or were cached; `1` any test
-failed, crashed, timed out, could not run, was blocked or skipped; `2`
+Exit codes: `0` all selected tests passed, were cached or were flaky;
+`1` any test failed, crashed, timed out, could not run, was blocked or
+skipped, or was flaky under `--strict`; `2`
 configuration, graph, or internal error, or the `--junit` file could not
 be written; `130` interrupted.
 
@@ -681,19 +685,24 @@ be written; `130` interrupted.
 `dir`, `jobs`, `ms`, `exit`, `counts` per status, and `tests`, one
 object a line, in discovery order: `id`, `status`, `ms`, `start_ms` and
 `end_ms` (from the start of the run; null when it never ran), `detail`,
-`suite`, `name`, `file`, `line`, `binary`, `slots`, `lock` and `report`
+`suite`, `name`, `file`, `line`, `binary`, `attempts`, `slots`, `lock`,
+`key` and `report`
 (the lines printed under a result that is not a pass).
 
 JUnit: one `<testsuite>` per suite. FAIL is `<failure>`; CRASH, TIMEOUT,
 ERROR and STOPPED are `<error type="crash|timeout|error|interrupted">`;
-BLOCKED and skipped tests are `<skipped>`. The report lines (asserts,
+BLOCKED and skipped tests are `<skipped>`; FLAKY is a passing
+`<testcase>` holding `<flakyFailure type="fail|crash|timeout">` with the
+first failure. The report lines (asserts,
 notes, log tail) are the element's text. Characters XML 1.0 cannot hold
 are dropped.
 
-Console output: one line per finished test (`PASS`, `CACHED`, `FAIL`,
-`CRASH`, `TIMEOUT`, `ERROR`, `BLOCKED`, `STOPPED`) with duration;
-`CACHED  net/net_init (passed in run <name>, 14 ms)` names the run whose
-pass it reused.
+Console output: one line per finished test (`PASS`, `CACHED`, `FLAKY`,
+`FAIL`, `CRASH`, `TIMEOUT`, `ERROR`, `BLOCKED`, `STOPPED`) with
+duration; `CACHED  net/net_init (passed in run <name>, 14 ms)` names the
+run whose pass it reused, and `FLAKY   net/roundtrip (passed on attempt
+2 of 3, 85 ms)` is followed by how attempt 1 failed. A test that failed
+every attempt says so: `(1 of 3 checks failed; failed all 3 attempts)`.
 Failures print their assert events and notes, then the last 20 lines of
 `log.txt`. Then a summary and the run directory:
 
@@ -808,20 +817,72 @@ and break mode behaves like print.
    files are well past 260 characters (failed before the change);
    340 checks on Windows and Cygwin, 274 on Linux.
 
+7. **Retries** (DONE 2026-12-19, §14): `.retries` (C) / `retries`
+   (Rust), the `FLAKY` status, `--strict`, attempts in `summary.json`,
+   `<flakyFailure>` in JUnit, `log.N.txt` / `events.N.jsonl` per attempt;
+   standalone runs do not retry. `check_runner` 367 checks (299 without
+   Rust); the retry, no-cache-for-flaky and `--strict` checks each fail
+   against a build with that rule removed.
+
 The runner itself is written in C (it must build wherever the C harness
 does, with no extra toolchain).
 
 ---
 
-## 14. Open questions
+## 14. Settled questions
 
-- **Impact granularity.** Per binary is simple and safe. Per test would
-  need each test's own call graph (or a per-test source list). Worth it
-  only if binaries get large.
-- **Nondeterministic tests.** Retries (`.retries = n`) and a `flaky`
-  status, or refuse them on principle?
-- **Benchmarks.** Same registry with an `HXBENCH` kind and recorded
-  timings, or out of scope.
-- **Remote/shared cache.** The cache keys are content hashes, so a
-  shared cache directory would work across machines with the same
-  toolchain. Not planned.
+Decided 2026-12-19. They were open questions until then.
+
+**Impact granularity: per binary, for good.** A change to any input of
+a binary affects all its tests. Per-test impact would need each test's
+own call graph, which no compiler writes out, and a wrong guess there
+silently skips a test that should have run: the one mistake `affected`
+must never make. The cheap fix for a large binary is to split it (one
+test file per binary costs nothing with hxci), and data files already
+narrow things per test through `.inputs`.
+
+**Nondeterministic tests: opt-in retries, never silent.** A flaky test
+is a bug, but blocking every merge on it until it is fixed is not
+realistic. So retries exist, with three rules:
+
+- A test only retries if it says so itself: `.retries = n` (C),
+  `retries = n` (Rust), at most 3. There is no command-line or
+  `hxci.toml` switch to retry everything; whether a test may be retried
+  is a property of the test, visible next to it and in code review.
+  Plain cargo test binaries cannot declare it, so never retry.
+- A test that fails (or crashes, or times out) and then passes on a
+  retry is `FLAKY`, not `PASS`. It counts as passed for its dependents
+  and the exit code, but it is printed and counted on its own (`FLAKY
+  net/roundtrip (passed on attempt 2 of 3)`, with the first failure's
+  asserts and log), listed in `summary.json` with its attempts, and
+  written to JUnit as a passing `<testcase>` with a `<flakyFailure>`
+  element, which Jenkins and Surefire-style tools read. `--strict`
+  turns `FLAKY` into a failure (exit 1) for release builds.
+- A flaky pass is never cached, so the next run tries again, and
+  `durations.json` records the attempt that passed. Each attempt gets a
+  fresh `out/` and its own `log.txt` (`log.2.txt` and so on). A harness
+  error (`ERROR`) is never retried.
+
+Built in milestone 7. Run on its own (standalone), a test binary does
+not retry: a second attempt in the same process would reuse its state
+and hide the failure being debugged.
+
+**Benchmarks: out of scope.** A benchmark wants a quiet machine,
+repeated runs, statistics and a baseline to compare against: the
+opposite of hxci's parallel, cached, pass/fail model (the cache would
+even skip it). Use a benchmark tool for that (Criterion for Rust, a
+benchmark harness for C). What hxci does offer: a test may check a
+timing threshold, take every worker with `.slots = N` and a `.lock` so
+nothing runs beside it, and its duration lands in `summary.json` and
+`durations.json`.
+
+**Shared cache: not between live machines.** A cache key starts with
+the binary's hash, and two machines only produce the same binary with
+bit-identical builds (same paths, compiler, flags, no embedded times),
+so sharing mostly misses. Trimming and stale-run detection also assume
+one machine: `clean --stale` asks the local system whether a process
+id is alive. What does work, because keys are content hashes and a
+mismatch is only a miss: saving `hxci_temp/cache/` at the end of a CI
+job and restoring it at the start of the next one on the same kind of
+runner (with the CI system's own cache step). One `hxci_temp` per
+machine; never point two machines at the same `--temp`.

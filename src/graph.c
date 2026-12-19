@@ -17,8 +17,9 @@
 const char *hx_status_name(hx_status status)
 {
     static const char *const names[HX_STATUS_COUNT] = {
-        "pending", "ready",   "running", "pass",    "cached",     "fail",
-        "crash",   "timeout", "error",   "blocked", "skipped", "interrupted"
+        "pending", "ready",   "running", "pass",    "cached",  "flaky",
+        "fail",    "crash",   "timeout", "error",   "blocked", "skipped",
+        "interrupted"
     };
 
     return status < HX_STATUS_COUNT ? names[status] : "?";
@@ -93,6 +94,10 @@ static void graph_add_test_(hx_graph *pgraph, int *pcap, int binary,
     ptest->outputs = hx_json_bool(pitem, "outputs", 0);
     ptest->inputs = graph_strings_(hx_json_get(pitem, "inputs"),
                                    &ptest->ninputs, path, "inputs");
+    ptest->retries = (int)hx_json_num(pitem, "retries", 0);
+    if (ptest->retries < 0 || ptest->retries > 3)
+        hx_die("%s --hxci-list: %s: retries must be 0 to 3", path,
+               ptest->id);
 }
 
 /* Runs "binary --hxci-list"; returns its output. */

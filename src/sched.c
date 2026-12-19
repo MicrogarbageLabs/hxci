@@ -251,74 +251,44 @@ static int sched_from_cache_(hx_sched *psched, hx_test *ptest,
     return 1;
 }
 
-static void sched_execute_(hx_sched *psched, hx_test *ptest)
+static const char *sched_verb_(hx_status status);
+
+/* Retries are for failures of the test itself, not of hxci or the user. */
+static int sched_retryable_(hx_status status)
 {
-    const hx_run *prun = psched->run;
+    return status == HX_FAIL || status == HX_CRASH || status == HX_TIMEOUT;
+}
+
+/*
+ * One attempt: runs the test binary with log_path and events_path and
+ * sets the test's status, detail, report and attempt time.
+ */
+static void sched_attempt_(hx_sched *psched, hx_test *ptest,
+                           const char *const *argv, hx_vec *penv,
+                           const char *log_path, const char *events_path)
+{
     hx_graph *pgraph = psched->graph;
-    const hx_test *pdep;
-    const char *argv[8];
-    hx_vec env = { NULL, 0, 0 };
     plat_spawn_opts opts;
     plat_exit result;
     plat_proc *pproc;
     sched_end end;
     char message[256];
-    char *test_dir = sched_test_dir_(prun, ptest);
-    char *out_dir = hx_path_join(test_dir, "out");
-    char *log_path = hx_path_join(test_dir, "log.txt");
-    char *events_path = hx_path_join(test_dir, "events.jsonl");
     double start;
     double stop;
     int finished = 0;
-    int k;
 
-    plat_mkdirs(out_dir);
-    if (sched_from_cache_(psched, ptest, out_dir))
-    {
-        free(test_dir);
-        free(out_dir);
-        free(log_path);
-        free(events_path);
-        return;
-    }
-    hx_vec_push(&env, hx_printf("HXCI_TEST_DIR=%s", out_dir));
-    hx_vec_push(&env, hx_printf("HXCI_EVENTS=%s", events_path));
-    if (psched->opts->assert_mode)
-        hx_vec_push(&env,
-                    hx_printf("HXCI_ASSERT=%s", psched->opts->assert_mode));
-    for (k = 0; k < ptest->ndeps; k++)
-    {
-        pdep = &pgraph->tests[ptest->deps[k]];
-        hx_vec_push(&env, hx_printf("HXCI_DEP_DIR_%s__%s=%s/%s/%s/out",
-                                    pdep->suite, pdep->name, prun->dir,
-                                    pdep->suite, pdep->name));
-    }
-    hx_vec_push(&env, NULL);
-    argv[0] = pgraph->bins[ptest->binary].path;
-    if (pgraph->bins[ptest->binary].kind == HX_KIND_LIBTEST)
-    {
-        /* One test, exactly; its output straight into the log. */
-        argv[1] = ptest->run_name ? ptest->run_name : ptest->name;
-        argv[2] = "--exact";
-        argv[3] = "--test-threads=1";
-        argv[4] = "--nocapture";
-        argv[5] = NULL;
-    }
-    else
-    {
-        argv[1] = "--hxci-run";
-        argv[2] = ptest->id;
-        argv[3] = NULL;
-    }
+    hx_vec_push(penv, hx_printf("HXCI_EVENTS=%s", events_path));
+    hx_vec_push(penv, NULL);
     memset(&opts, 0, sizeof opts);
     opts.argv = argv;
-    opts.env = (const char *const *)env.items;
+    opts.env = (const char *const *)penv->items;
     opts.env_strip = "HXCI_";
     opts.out_path = log_path;
     opts.err_path = log_path;
     memset(&result, 0, sizeof result);
     start = plat_now_ms();
-    ptest->start_ms = (long)(start - psched->started + 0.5);
+    if (ptest->attempts == 1)
+        ptest->start_ms = (long)(start - psched->started + 0.5);
     pproc = plat_spawn(&opts, message, sizeof message);
     if (pproc)
     {
@@ -331,7 +301,7 @@ static void sched_execute_(hx_sched *psched, hx_test *ptest)
         plat_proc_free(pproc);
     }
     stop = plat_now_ms();
-    ptest->ms = (long)(stop - start + 0.5);
+    ptest->attempt_ms = (long)(stop - start + 0.5);
     ptest->end_ms = (long)(stop - psched->started + 0.5);
     sched_read_events_(ptest, events_path, &end);
     if (!pproc)
@@ -349,23 +319,148 @@ static void sched_execute_(hx_sched *psched, hx_test *ptest)
         ptest->status = HX_TIMEOUT;
         ptest->detail = hx_printf("killed after %ld ms", ptest->timeout_ms);
     }
+    else if (pgraph->bins[ptest->binary].kind == HX_KIND_LIBTEST)
+    {
+        sched_classify_libtest_(ptest, &result, log_path);
+    }
     else
     {
-        if (pgraph->bins[ptest->binary].kind == HX_KIND_LIBTEST)
-            sched_classify_libtest_(ptest, &result, log_path);
-        else
-            sched_classify_(ptest, &result, &end);
+        sched_classify_(ptest, &result, &end);
     }
     if (ptest->status != HX_PASS)
         sched_log_tail_(ptest, log_path);
-    else if (psched->opts->cache_dir && ptest->key)
+
+    /* Drop the NULL and this attempt's HXCI_EVENTS. */
+    penv->count--;
+    free(penv->items[--penv->count]);
+}
+
+/*
+ * Runs a test: from the cache if it can, else up to 1 + retries attempts,
+ * each with a fresh out/ and its own log.N.txt and events.N.jsonl. A pass
+ * after a failure is FLAKY and carries the first failure's report.
+ */
+static void sched_execute_(hx_sched *psched, hx_test *ptest)
+{
+    const hx_run *prun = psched->run;
+    hx_graph *pgraph = psched->graph;
+    const hx_test *pdep;
+    const char *argv[8];
+    hx_vec env = { NULL, 0, 0 };
+    hx_vec first_report = { NULL, 0, 0 };
+    char *test_dir = sched_test_dir_(prun, ptest);
+    char *out_dir = hx_path_join(test_dir, "out");
+    char *log_path;
+    char *events_path;
+    long total_ms = 0;
+    int k;
+
+    plat_mkdirs(out_dir);
+    if (sched_from_cache_(psched, ptest, out_dir))
+    {
+        free(test_dir);
+        free(out_dir);
+        return;
+    }
+    hx_vec_push(&env, hx_printf("HXCI_TEST_DIR=%s", out_dir));
+    if (psched->opts->assert_mode)
+        hx_vec_push(&env,
+                    hx_printf("HXCI_ASSERT=%s", psched->opts->assert_mode));
+    for (k = 0; k < ptest->ndeps; k++)
+    {
+        pdep = &pgraph->tests[ptest->deps[k]];
+        hx_vec_push(&env, hx_printf("HXCI_DEP_DIR_%s__%s=%s/%s/%s/out",
+                                    pdep->suite, pdep->name, prun->dir,
+                                    pdep->suite, pdep->name));
+    }
+    argv[0] = pgraph->bins[ptest->binary].path;
+    if (pgraph->bins[ptest->binary].kind == HX_KIND_LIBTEST)
+    {
+        /* One test, exactly; its output straight into the log. */
+        argv[1] = ptest->run_name ? ptest->run_name : ptest->name;
+        argv[2] = "--exact";
+        argv[3] = "--test-threads=1";
+        argv[4] = "--nocapture";
+        argv[5] = NULL;
+    }
+    else
+    {
+        argv[1] = "--hxci-run";
+        argv[2] = ptest->id;
+        argv[3] = NULL;
+    }
+    for (ptest->attempts = 1;; ptest->attempts++)
+    {
+        if (ptest->attempts == 1)
+        {
+            log_path = hx_path_join(test_dir, "log.txt");
+            events_path = hx_path_join(test_dir, "events.jsonl");
+        }
+        else
+        {
+            log_path = hx_printf("%s/log.%d.txt", test_dir, ptest->attempts);
+            events_path =
+                hx_printf("%s/events.%d.jsonl", test_dir, ptest->attempts);
+            plat_rmtree(out_dir);
+            plat_mkdirs(out_dir);
+        }
+        sched_attempt_(psched, ptest, argv, &env, log_path, events_path);
+        total_ms += ptest->attempt_ms;
+        free(log_path);
+        free(events_path);
+        if (!sched_retryable_(ptest->status) ||
+            ptest->attempts > ptest->retries)
+            break;
+
+        /* Keep how the first attempt failed; try again. */
+        if (ptest->attempts == 1)
+        {
+            ptest->first_status = ptest->status;
+            ptest->first_detail = ptest->detail;
+            ptest->detail = NULL;
+            first_report = ptest->report;
+        }
+        else
+        {
+            free(ptest->detail);
+            ptest->detail = NULL;
+            hx_vec_free(&ptest->report);
+        }
+        memset(&ptest->report, 0, sizeof ptest->report);
+    }
+    ptest->ms = total_ms;
+    if (ptest->status == HX_PASS && ptest->attempts > 1)
+    {
+        ptest->status = HX_FLAKY;
+        ptest->detail = hx_printf("passed on attempt %d of %d",
+                                  ptest->attempts, ptest->retries + 1);
+        hx_vec_push(&ptest->report,
+                    hx_printf("attempt 1 %s: %s",
+                              sched_verb_(ptest->first_status),
+                              ptest->first_detail ? ptest->first_detail : ""));
+        for (k = 0; k < first_report.count; k++)
+            hx_vec_push(&ptest->report, first_report.items[k]);
+        free(first_report.items);
+    }
+    else
+    {
+        if (ptest->attempts > 1 && sched_retryable_(ptest->status))
+        {
+            log_path = ptest->detail;
+            ptest->detail = hx_printf("%s; failed all %d attempts",
+                                      log_path ? log_path : "",
+                                      ptest->attempts);
+            free(log_path);
+        }
+        hx_vec_free(&first_report);
+    }
+
+    /* A flaky pass is never stored: the next run tries again. */
+    if (ptest->status == HX_PASS && psched->opts->cache_dir && ptest->key)
         hx_cache_store(psched->opts->cache_dir, ptest, out_dir, prun->name);
-    env.count--;
     hx_vec_free(&env);
     free(test_dir);
     free(out_dir);
-    free(log_path);
-    free(events_path);
 }
 
 /* -- bookkeeping, always under the mutex --------------------------------- */
@@ -378,6 +473,8 @@ static const char *sched_label_(hx_status status)
         return "PASS   ";
     case HX_CACHED:
         return "CACHED ";
+    case HX_FLAKY:
+        return "FLAKY  ";
     case HX_FAIL:
         return "FAIL   ";
     case HX_CRASH:
@@ -418,8 +515,8 @@ static const char *sched_verb_(hx_status status)
 
 static int sched_ran_(hx_status status)
 {
-    return status == HX_PASS || status == HX_FAIL || status == HX_CRASH ||
-           status == HX_TIMEOUT || status == HX_ERROR ||
+    return status == HX_PASS || status == HX_FLAKY || status == HX_FAIL ||
+           status == HX_CRASH || status == HX_TIMEOUT || status == HX_ERROR ||
            status == HX_INTERRUPTED;
 }
 
@@ -541,7 +638,8 @@ static void sched_finish_(hx_sched *psched, hx_test *ptest)
     }
     sched_resolve_(psched, ptest);
     sched_print_(psched, ptest);
-    if (ptest->status == HX_PASS || ptest->status == HX_CACHED)
+    if (ptest->status == HX_PASS || ptest->status == HX_CACHED ||
+        ptest->status == HX_FLAKY)
     {
         for (i = 0; i < ptest->ndependents; i++)
         {
@@ -728,8 +826,8 @@ static void sched_plan_(hx_sched *psched)
 static int sched_recorded_(const hx_test *ptest)
 {
     return ptest->selected &&
-           (ptest->status == HX_PASS || ptest->status == HX_FAIL ||
-            ptest->status == HX_TIMEOUT);
+           (ptest->status == HX_PASS || ptest->status == HX_FLAKY ||
+            ptest->status == HX_FAIL || ptest->status == HX_TIMEOUT);
 }
 
 static void sched_write_durations_(const hx_sched *psched, FILE *pfile,
@@ -762,7 +860,8 @@ static void sched_write_durations_(const hx_sched *psched, FILE *pfile,
         ptest = &pgraph->tests[i];
         if (!sched_recorded_(ptest))
             continue;
-        value = (double)ptest->ms;
+        /* The last attempt: what one more run is likely to take. */
+        value = (double)ptest->attempt_ms;
         if (psched->history[i] >= 0.0)
             value = (value + psched->history[i]) / 2.0;
         fputs(first ? "\n" : ",\n", pfile);
@@ -849,7 +948,8 @@ static void sched_write_summary_(const hx_sched *psched, FILE *pfile, long ms,
         hx_json_write_str(pfile, ptest->file);
         fprintf(pfile, ",\"line\":%d,\"binary\":", ptest->line);
         hx_json_write_str(pfile, pgraph->bins[ptest->binary].path);
-        fprintf(pfile, ",\"slots\":%d,\"lock\":", ptest->taken);
+        fprintf(pfile, ",\"attempts\":%d,\"slots\":%d,\"lock\":",
+                ptest->attempts, ptest->taken);
         hx_json_write_str(pfile, ptest->lock);
         fputs(",\"key\":", pfile);
         hx_json_write_str(pfile, ptest->key);
@@ -914,7 +1014,8 @@ static void sched_tally_add_(sched_tally *ptally, const hx_test *ptest)
         ptally->failures++;
     else if (ptest->status == HX_BLOCKED || ptest->status == HX_SKIPPED)
         ptally->skipped++;
-    else if (ptest->status != HX_PASS && ptest->status != HX_CACHED)
+    else if (ptest->status != HX_PASS && ptest->status != HX_CACHED &&
+             ptest->status != HX_FLAKY)
         ptally->errors++;
 }
 
@@ -946,6 +1047,23 @@ static void sched_junit_case_(FILE *pfile, const hx_test *ptest)
     if (ptest->status == HX_PASS || ptest->status == HX_CACHED)
     {
         fputs("/>\n", pfile);
+        return;
+    }
+    if (ptest->status == HX_FLAKY)
+    {
+        /* Passed; the failure it got past, as Surefire-style tools read
+         * it. */
+        fprintf(pfile, ">\n      <flakyFailure type=\"%s\" message=\"",
+                hx_status_name(ptest->first_status));
+        sched_xml_(pfile, ptest->first_detail);
+        fputs("\">", pfile);
+        for (i = 0; i < ptest->report.count; i++)
+        {
+            fputc('\n', pfile);
+            sched_xml_(pfile, (const char *)ptest->report.items[i]);
+        }
+        fprintf(pfile, "%s</flakyFailure>\n    </testcase>\n",
+                ptest->report.count ? "\n" : "");
         return;
     }
     fputs(">\n", pfile);
@@ -1043,7 +1161,8 @@ static void sched_print_summary_(const hx_sched *psched, long ms, int jobs)
         hx_status status;
         const char *word;
     } parts[] = {
-        { HX_CACHED, "cached" },    { HX_FAIL, "failed" },
+        { HX_CACHED, "cached" },    { HX_FLAKY, "flaky" },
+        { HX_FAIL, "failed" },
         { HX_CRASH, "crashed" },
         { HX_TIMEOUT, "timed out" }, { HX_ERROR, "could not run" },
         { HX_BLOCKED, "blocked" },  { HX_SKIPPED, "skipped" },
@@ -1077,7 +1196,8 @@ static void sched_clean_outputs_(const hx_sched *psched)
     {
         ptest = &psched->graph->tests[i];
         if (!ptest->selected ||
-            (ptest->status != HX_PASS && ptest->status != HX_CACHED))
+            (ptest->status != HX_PASS && ptest->status != HX_CACHED &&
+             ptest->status != HX_FLAKY))
             continue;
         test_dir = sched_test_dir_(psched->run, ptest);
         out_dir = hx_path_join(test_dir, "out");
@@ -1188,10 +1308,14 @@ int hx_sched_run(hx_graph *pgraph, const hx_run *prun,
     sched_print_summary_(&sched, ms, started);
     if (sched.counts[HX_INTERRUPTED] || plat_interrupted())
         code = 130;
+    else if (popts->strict && sched.counts[HX_FLAKY])
+        code = 1;
+    else if (sched.counts[HX_PASS] + sched.counts[HX_CACHED] +
+                 sched.counts[HX_FLAKY] ==
+             selected)
+        code = 0;
     else
-        code = sched.counts[HX_PASS] + sched.counts[HX_CACHED] == selected
-                   ? 0
-                   : 1;
+        code = 1;
     code = sched_report_(&sched, ms, started, code);
     if (!popts->keep_outputs)
         sched_clean_outputs_(&sched);

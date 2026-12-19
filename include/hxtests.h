@@ -21,7 +21,8 @@
  *         HXREQUIRE(net_open(hxtests_dir()) == 0);
  *     }
  *
- *     HXTEST(net_roundtrip, .deps = { "net_init" }, .timeout_ms = 5000)
+ *     HXTEST(net_roundtrip, .deps = { "net_init" }, .timeout_ms = 5000,
+ *            .retries = 1)
  *     {
  *         HXCHECK_EQ_INT(net_echo(hxtests_dep_dir("net_init"), 42), 42);
  *     }
@@ -40,6 +41,7 @@
 #define HXTESTS_MAX_INPUTS 8
 #define HXTESTS_NAME_MAX 64
 #define HXTESTS_DEFAULT_TIMEOUT_MS 60000L
+#define HXTESTS_MAX_RETRIES 3
 
 /*
  * One registered test. HXTEST fills name, fn, file and line; the options
@@ -58,6 +60,14 @@ typedef struct hxtests_def
     const char *lock;
     int outputs;
     const char *inputs[HXTESTS_MAX_INPUTS];
+
+    /*
+     * Extra attempts hxci may make after a failure, 0 to 3. A test that
+     * passes on a retry is reported FLAKY. Run on its own, a binary does
+     * not retry: a second attempt in the same process would hide the
+     * failure being debugged.
+     */
+    int retries;
     struct hxtests_def *next;
 } hxtests_def;
 
@@ -691,6 +701,9 @@ static void hxtests_validate_(void)
             hxtests_fatal_("%s:%d: %s: timeout_ms and slots must not be "
                            "negative",
                            pdef->file, pdef->line, id);
+        if (pdef->retries < 0 || pdef->retries > HXTESTS_MAX_RETRIES)
+            hxtests_fatal_("%s:%d: %s: retries must be 0 to %d",
+                           pdef->file, pdef->line, id, HXTESTS_MAX_RETRIES);
         for (j = 0; j < i; j++)
         {
             pother = hxtests_g_.tests[j];
@@ -1222,7 +1235,7 @@ static void hxtests_list_json_(void)
                 putchar(',');
             hxtests_json_str_(stdout, pdef->inputs[k]);
         }
-        fputs("]}", stdout);
+        printf("],\"retries\":%d}", pdef->retries);
     }
     fputs("]}\n", stdout);
 }

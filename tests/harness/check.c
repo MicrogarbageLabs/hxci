@@ -352,6 +352,13 @@ static void check_bad_binaries(void)
     check_has(ptext, "dependency cycle");
     free(ptext);
 
+    check_exit(check_run(CHECK_EXE("fixture_retries") " --hxci-list",
+                         "c_retries.txt"),
+               2, "too many retries");
+    ptext = check_slurp("c_retries.txt");
+    check_has(ptext, "retries/greedy: retries must be 0 to 3");
+    free(ptext);
+
     check_exit(check_run(CHECK_EXE("fixture_unknown"), "c_unknown.txt"), 2,
                "unknown dependency");
     ptext = check_slurp("c_unknown.txt");

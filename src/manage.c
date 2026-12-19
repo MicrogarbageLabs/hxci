@@ -131,6 +131,7 @@ static char *manage_results_(const char *root, const char *name)
         const char *key;
         const char *word;
     } parts[] = { { "pass", "passed" },       { "cached", "cached" },
+                  { "flaky", "flaky" },
                   { "fail", "failed" },       { "crash", "crashed" },
                   { "timeout", "timed out" }, { "error", "could not run" },
                   { "blocked", "blocked" },   { "skipped", "skipped" },

@@ -20,6 +20,7 @@
 #define CR_HXCI "..\\hxci.exe"
 #define CR_EXE ".exe"
 #define CR_RS "rust\\run_tests_rs.exe"
+#define CR_SCHED "sched\\run_tests_sched.exe"
 #define CR_RSCYCLE "rust\\bad\\run_tests_rscycle.exe"
 #else
 #include <sys/stat.h>
@@ -27,11 +28,14 @@
 #define CR_HXCI "../hxci"
 #define CR_EXE ""
 #define CR_RS "rust/run_tests_rs"
+#define CR_SCHED "sched/run_tests_sched"
 #define CR_RSCYCLE "rust/bad/run_tests_rscycle"
 #endif
 
 static int cr_count;
 static int cr_failures;
+
+static void cr_clear_flaky(void);
 
 /* When main wrote the depfiles (for the 2 s rule of the depfile cache). */
 static time_t cr_depfiles_time;
@@ -550,7 +554,8 @@ static void cr_reports(void)
     ptext = cr_slurp("cr_json.txt");
     cr_that(strncmp(ptext, "{\"hxci\":\"", 9) == 0, "--json stdout is JSON",
             ptext);
-    cr_has(ptext, "\"exit\":0,\"counts\":{\"pass\":1,\"cached\":0,\"fail\":0");
+    cr_has(ptext, "\"exit\":0,\"counts\":{\"pass\":1,\"cached\":0,"
+                  "\"flaky\":0,\"fail\":0");
     cr_has(ptext, "{\"id\":\"beta/plain\",\"status\":\"pass\"");
     cr_lacks(ptext, "PASS    beta/plain");
     free(ptext);
@@ -1007,12 +1012,13 @@ static void cr_rust(void)
     cr_has(ptext, "\"slots\":2,\"lock\":\"res\",\"outputs\":false,"
                   "\"inputs\":[\"cr_input*.txt\"]");
     cr_has(ptext, "{\"name\":\"writes\",\"suite\":\"rs\"");
+    cr_has(ptext, "\"inputs\":[],\"retries\":1}");
     cr_has(ptext, "\"lock\":null,\"outputs\":true,");
     free(ptext);
 
     cr_exit(cr_sh(CR_RS, "cr_rs_all.txt"), 1, "rust standalone");
     ptext = cr_slurp("cr_rs_all.txt");
-    cr_has(ptext, "hxtests: 6 passed, 4 failed, 2 blocked");
+    cr_has(ptext, "hxtests: 7 passed, 4 failed, 2 blocked");
     cr_has(ptext, "rs.rs:18: check failed: 1 + 1 == 3 [2 vs 3]");
     cr_has(ptext, "FAIL    rs/fails (1 of 3 checks failed");
     cr_has(ptext, "require failed: 2 == 3 [2 vs 3]");
@@ -1058,7 +1064,8 @@ static void cr_rust(void)
     cr_has(ptext, "rs.rs:40: panicked: index out of bounds");
     cr_has(ptext, "BLOCKED rs/after_fail (rs/fails failed)");
     cr_has(ptext, "note: hello 42");
-    cr_has(ptext, "hxci: 8 passed, 4 failed, 1 blocked (");
+    cr_has(ptext, "FLAKY   rs/flaky_rs (passed on attempt 2 of 2");
+    cr_has(ptext, "hxci: 8 passed, 1 flaky, 4 failed, 1 blocked (");
     free(ptext);
 
     cr_exit(cr_run("--config rust.toml run rscrash/", "cr_rs_crash.txt"), 1,
@@ -1348,6 +1355,98 @@ static void cr_long_paths(void)
     cr_rmtree("cr_long");
 }
 
+static void cr_clear_flaky(void)
+{
+    remove("cr_flaky_ok.txt");
+    remove("cr_flaky_twice.txt");
+    remove("cr_crash_once.txt");
+    remove("cr_flaky_rs.txt");
+}
+
+/* .retries and the FLAKY status (milestone 7). */
+static void cr_retries(void)
+{
+    char run[128];
+    char path[512];
+    char *ptext;
+
+    cr_clear_flaky();
+    cr_exit(cr_run("--config sched.toml run -j 2 --junit cr_flaky.xml "
+                   "sched/flaky_ok sched/flaky_twice sched/always_fails "
+                   "sched/needs_flaky sched/crash_once",
+                   "cr_flaky.txt"),
+            1, "retries");
+    ptext = cr_slurp("cr_flaky.txt");
+    cr_has(ptext, "FLAKY   sched/flaky_ok (passed on attempt 2 of 2");
+    cr_has(ptext, "FLAKY   sched/flaky_twice (passed on attempt 3 of 3");
+    cr_has(ptext, "FLAKY   sched/crash_once (passed on attempt 2 of 2");
+    cr_has(ptext, "attempt 1 failed: 1 of 1 checks failed");
+    cr_has(ptext, "attempt 1 crashed: ");
+    cr_has(ptext, "| crashing on the first attempt");
+    cr_has(ptext, "FAIL    sched/always_fails (1 of 1 checks failed; failed "
+                  "all 3 attempts");
+    cr_has(ptext, "PASS    sched/needs_flaky");
+    cr_has(ptext, "hxci: 1 passed, 3 flaky, 1 failed (");
+    free(ptext);
+
+    ptext = cr_summary();
+    cr_has(ptext, "{\"id\":\"sched/flaky_twice\",\"status\":\"flaky\"");
+    cr_that(cr_field(ptext, "sched/flaky_twice", "attempts") == 3 &&
+                cr_field(ptext, "sched/always_fails", "attempts") == 3 &&
+                cr_field(ptext, "sched/needs_flaky", "attempts") == 1,
+            "attempts in summary.json", ptext);
+    cr_has(ptext, "\"counts\":{\"pass\":1,\"cached\":0,\"flaky\":3,"
+                  "\"fail\":1,");
+    free(ptext);
+    cr_last_run(run, sizeof run);
+    snprintf(path, sizeof path, "hxci_temp/runs/%s/sched/flaky_twice/log.3.txt",
+             run);
+    cr_file(path, 1);
+    snprintf(path, sizeof path,
+             "hxci_temp/runs/%s/sched/flaky_twice/events.2.jsonl", run);
+    cr_file(path, 1);
+
+    ptext = cr_slurp("cr_flaky.xml");
+    cr_has(ptext, "<flakyFailure type=\"fail\" message=\"1 of 1 checks "
+                  "failed\">");
+    cr_has(ptext, "<flakyFailure type=\"crash\" message=\"");
+    cr_has(ptext, "tests=\"5\" failures=\"1\" errors=\"0\" skipped=\"0\"");
+    free(ptext);
+
+    /* --strict: a flaky pass fails the run. */
+    cr_clear_flaky();
+    cr_exit(cr_run("--config sched.toml run --strict sched/flaky_ok",
+                   "cr_strict.txt"),
+            1, "--strict with a flaky test");
+    cr_clear_flaky();
+    cr_exit(cr_run("--config sched.toml run sched/flaky_ok", "cr_strict2.txt"),
+            0, "a flaky test without --strict");
+
+    /* A flaky pass is not cached; a clean pass is. */
+    cr_clear_flaky();
+    cr_run("--config sched_cache.toml --temp cr_m7 run sched/flaky_ok",
+           "cr_fc1.txt");
+    cr_run("--config sched_cache.toml --temp cr_m7 run sched/flaky_ok",
+           "cr_fc2.txt");
+    ptext = cr_slurp("cr_fc2.txt");
+    cr_has(ptext, "PASS    sched/flaky_ok");
+    free(ptext);
+    cr_run("--config sched_cache.toml --temp cr_m7 run sched/flaky_ok",
+           "cr_fc3.txt");
+    ptext = cr_slurp("cr_fc3.txt");
+    cr_has(ptext, "CACHED  sched/flaky_ok");
+    free(ptext);
+
+    /* On its own, a binary does not retry. */
+    cr_exit(cr_sh(CR_SCHED " always_fails", "cr_noretry.txt"), 1,
+            "standalone does not retry");
+    ptext = cr_slurp("cr_noretry.txt");
+    cr_has(ptext, "FAIL    sched/always_fails (1 of 1 checks failed");
+    cr_has(ptext, "hxtests: 0 passed, 1 failed, 0 blocked");
+    free(ptext);
+    cr_clear_flaky();
+}
+
 /* keep_runs = 3 in hxci.toml. */
 static void cr_retention(void)
 {
@@ -1463,6 +1562,8 @@ int main(void)
     cr_rmtree("cr_trim");
     cr_rmtree("cr_rcache");
     cr_rmtree("cr_m6");
+    cr_rmtree("cr_m7");
+    cr_clear_flaky();
 
     /* Matches the glob but is not a program: discovery must skip it. */
     cr_write("run_tests_readme.txt", "not a test binary\n");
@@ -1482,6 +1583,7 @@ int main(void)
     cr_manage();
     cr_git_warning();
     cr_long_paths();
+    cr_retries();
     cr_retention();
     printf("check_runner: %d of %d checks passed\n", cr_count - cr_failures,
            cr_count);

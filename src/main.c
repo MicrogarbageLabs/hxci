@@ -33,6 +33,7 @@ typedef struct hx_args
     int keep_runs;
     int keep_outputs;
     int fail_fast;
+    int strict;
     int inproc;
     char **selectors;
     int nselectors;
@@ -67,6 +68,7 @@ static void main_usage_(void)
         "  --keep-runs N       run directories to keep, 0 = all (default 5)\n"
         "  --keep-outputs      keep out/ of tests that passed\n"
         "  --fail-fast         start nothing new after the first failure\n"
+        "  --strict            a FLAKY test (passed on a retry) fails the run\n"
         "  --assert MODE       break, print, log or count\n"
         "  --inproc            run the selection in one process, no "
         "isolation,\n"
@@ -209,6 +211,10 @@ static void main_parse_(hx_args *pargs, int argc, char **argv)
         {
             pargs->fail_fast = 1;
         }
+        else if (strcmp(parg, "--strict") == 0)
+        {
+            pargs->strict = 1;
+        }
         else if (strcmp(parg, "--inproc") == 0)
         {
             pargs->inproc = 1;
@@ -306,6 +312,8 @@ static const char *main_dot_colour_(const char *status)
         return "#b7e4b0";
     if (strcmp(status, "cached") == 0)
         return "#dcefd8";
+    if (strcmp(status, "flaky") == 0)
+        return "#f6d58e";
     if (strcmp(status, "blocked") == 0 || strcmp(status, "skipped") == 0)
         return "#dddddd";
     return "#f4a6a0";
@@ -602,6 +610,7 @@ int main(int argc, char **argv)
                 : config.jobs ? config.jobs
                               : plat_cpu_count();
     opts.fail_fast = args.fail_fast;
+    opts.strict = args.strict;
     opts.keep_outputs = args.keep_outputs;
     opts.assert_mode = args.assert_mode;
     opts.json = args.json;

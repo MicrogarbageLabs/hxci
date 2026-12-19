@@ -13,6 +13,9 @@ typedef struct hx_sched_opts
 {
     int jobs;
     int fail_fast;
+
+    /* FLAKY counts as failed (exit 1). */
+    int strict;
     int keep_outputs;
 
     /* Passed to tests as HXCI_ASSERT; NULL leaves the harness default. */

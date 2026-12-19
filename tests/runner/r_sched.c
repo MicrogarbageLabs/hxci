@@ -10,6 +10,7 @@
 #define HXTESTS_IMPLEMENTATION
 #include "hxtests.h"
 
+#include <signal.h>
 #include <stdio.h>
 
 #if defined(_WIN32)
@@ -158,6 +159,62 @@ HXTEST(uses_input, .inputs = { "cr_input*.txt" })
 
     HXREQUIRE(pfile != NULL);
     fclose(pfile);
+}
+
+/*
+ * Retries. Each flaky test counts its runs in a file in the working
+ * directory (check_runner deletes them first) and passes only once the
+ * count is high enough, so the attempt that passes is known.
+ */
+static int bump(const char *path)
+{
+    FILE *pfile = fopen(path, "r");
+    int count = 0;
+
+    if (pfile)
+    {
+        if (fscanf(pfile, "%d", &count) != 1)
+            count = 0;
+        fclose(pfile);
+    }
+    pfile = fopen(path, "w");
+    if (pfile)
+    {
+        fprintf(pfile, "%d\n", count + 1);
+        fclose(pfile);
+    }
+    return count;
+}
+
+HXTEST(flaky_ok, .retries = 1)
+{
+    HXCHECK(bump("cr_flaky_ok.txt") >= 1);
+}
+
+HXTEST(flaky_twice, .retries = 2)
+{
+    HXCHECK(bump("cr_flaky_twice.txt") >= 2);
+}
+
+HXTEST(always_fails, .retries = 2)
+{
+    HXCHECK(0);
+}
+
+HXTEST(needs_flaky, .deps = { "flaky_ok" })
+{
+    HXCHECK(1);
+}
+
+HXTEST(crash_once, .retries = 1)
+{
+    if (bump("cr_crash_once.txt") == 0)
+    {
+        puts("crashing on the first attempt");
+        fflush(stdout);
+        raise(SIGSEGV);
+    }
+    HXCHECK(1);
 }
 
 /* JUnit escaping. */

@@ -34,6 +34,7 @@ $targets = [ordered]@{
     'fixture_crash'                  = @('tests/harness/fixture_crash.c')
     'fixture_cycle'                  = @('tests/harness/fixture_cycle.c')
     'fixture_unknown'                = @('tests/harness/fixture_unknown.c')
+    'fixture_retries'                = @('tests/harness/fixture_retries.c')
     'fixture_dup'                    = @('tests/harness/dup_a.c', 'tests/harness/dup_b.c')
     'check'                          = @('tests/harness/check.c')
     'runner/run_tests_alpha'         = @('tests/runner/r_alpha.c')
@@ -92,7 +93,7 @@ function Invoke-Checks([string]$out, [string]$label)
     Push-Location (Join-Path $out 'runner')
     try
     {
-        foreach ($stale in @('hxci_temp', 'cr_tmp', 'cr_tmp_ff', 'cr_cache', 'cr_trim', 'cr_rcache', 'cr_m6', '.git', 'src', 'deps', 'deps3', 'deps4'))
+        foreach ($stale in @('hxci_temp', 'cr_tmp', 'cr_tmp_ff', 'cr_cache', 'cr_trim', 'cr_rcache', 'cr_m6', 'cr_m7', '.git', 'src', 'deps', 'deps3', 'deps4'))
         {
             if (Test-Path $stale) { Remove-Item $stale -Recurse -Force }
         }

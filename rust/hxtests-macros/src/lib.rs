@@ -14,7 +14,7 @@ use proc_macro::{Delimiter, Spacing, TokenStream, TokenTree};
 ///
 /// #[hxtest(deps = ["net_init", "cfixtures/setup"], timeout_ms = 5000,
 ///          slots = 2, lock = "port_8080", outputs,
-///          inputs = ["tests/data/*.bin"], suite = "net")]
+///          inputs = ["tests/data/*.bin"], suite = "net", retries = 1)]
 /// fn net_roundtrip() { /* ... */ }
 /// ```
 ///
@@ -42,12 +42,13 @@ struct Options {
     inputs: Vec<String>,
     timeout_ms: Option<String>,
     slots: Option<String>,
+    retries: Option<String>,
     lock: Option<String>,
     suite: Option<String>,
     outputs: bool,
 }
 
-const KEYS: &str = "deps, timeout_ms, slots, lock, outputs, inputs, suite";
+const KEYS: &str = "deps, timeout_ms, slots, lock, outputs, inputs, suite, retries";
 
 fn error(message: &str, item: TokenStream) -> TokenStream {
     let mut out: TokenStream = format!("::core::compile_error!({:?});", message)
@@ -140,6 +141,7 @@ fn parse_options(attr: TokenStream) -> Result<Options, String> {
             "inputs" => options.inputs = string_list(value, &key)?,
             "timeout_ms" => options.timeout_ms = Some(integer_literal(value, &key)?),
             "slots" => options.slots = Some(integer_literal(value, &key)?),
+            "retries" => options.retries = Some(integer_literal(value, &key)?),
             "lock" => options.lock = Some(string_literal(value, &key)?),
             "suite" => options.suite = Some(string_literal(value, &key)?),
             "outputs" => {
@@ -236,6 +238,7 @@ const _: () = {{
             lock: {lock},
             outputs: {outputs},
             inputs: {inputs},
+            retries: {retries},
         }});
 
     extern "C" fn hxtests_register() {{
@@ -266,6 +269,10 @@ const _: () = {{
         },
         slots = match &o.slots {
             Some(s) => format!("({}) as u32", s),
+            None => "0".into(),
+        },
+        retries = match &o.retries {
+            Some(r) => format!("({}) as u32", r),
             None => "0".into(),
         },
         lock = option(&o.lock),

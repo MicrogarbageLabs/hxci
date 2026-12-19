@@ -15,6 +15,9 @@ typedef enum hx_status
     HX_RUNNING,
     HX_PASS,
     HX_CACHED,
+
+    /* Failed, then passed on a retry. */
+    HX_FLAKY,
     HX_FAIL,
     HX_CRASH,
     HX_TIMEOUT,
@@ -63,6 +66,9 @@ typedef struct hx_test
     char **inputs;
     int ninputs;
 
+    /* Extra attempts after a failure (0 to 3). */
+    int retries;
+
     /* Result cache key (sched.c), or NULL. */
     char *key;
 
@@ -87,6 +93,12 @@ typedef struct hx_test
 
     /* Workers it holds while running: slots clamped to -j. */
     int taken;
+
+    /* Attempts made, the last one's duration, and how the first failed. */
+    int attempts;
+    long attempt_ms;
+    hx_status first_status;
+    char *first_detail;
 
     /* Lines shown under a result that is not a pass. */
     hx_vec report;

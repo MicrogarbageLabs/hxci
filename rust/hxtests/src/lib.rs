@@ -50,6 +50,7 @@ pub use hxtests_macros::hxtest;
 const PROTOCOL: u32 = 1;
 const NAME_MAX: usize = 64;
 const DEFAULT_TIMEOUT_MS: u64 = 60_000;
+const MAX_RETRIES: u32 = 3;
 
 /// The `main` of a test binary. `hxtests::main!(suite = "net")` sets the
 /// suite; otherwise it is the executable's name without ".exe" and a
@@ -272,6 +273,9 @@ pub struct Test {
     pub lock: Option<&'static str>,
     pub outputs: bool,
     pub inputs: &'static [&'static str],
+    /// Extra attempts hxci may make after a failure, 0 to 3. Run on its
+    /// own, a binary does not retry.
+    pub retries: u32,
 }
 
 /// A registry entry: a test and the link to the next one. Registration
@@ -817,6 +821,12 @@ impl Registry {
                 fatal(format!("{}:{}: invalid suite name '{}'", test.file, test.line, suite));
             }
             let id = self.id(test);
+            if test.retries > MAX_RETRIES {
+                fatal(format!(
+                    "{}:{}: {}: retries must be 0 to {}",
+                    test.file, test.line, id, MAX_RETRIES
+                ));
+            }
             for other in &self.tests[..i] {
                 if self.id(other) == id {
                     fatal(format!(
@@ -907,7 +917,7 @@ impl Registry {
                 }
                 json_str(&mut out, Some(input));
             }
-            out.push_str("]}");
+            out.push_str(&format!("],\"retries\":{}}}", test.retries));
         }
         out.push_str("]}\n");
         print!("{}", out);
