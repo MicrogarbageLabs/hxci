@@ -408,6 +408,6 @@ void hx_manage_git_check(const char *root, const char *tmp_dir)
                     "add hxci_temp/ to .gitignore\n",
                     root);
     }
-    remove(pout);
+    plat_remove(pout);
     free(pout);
 }

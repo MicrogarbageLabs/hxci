@@ -115,8 +115,8 @@ static void impact_git_(const char **argv, const char *tmp_dir,
     plat_proc_free(pproc);
     ptext = hx_read_file(pout, &size);
     perr_text = hx_read_file(perr, NULL);
-    remove(pout);
-    remove(perr);
+    plat_remove(pout);
+    plat_remove(perr);
     if (result.signaled || result.code != 0)
     {
         plat_exit_text(&result, message, sizeof message);
@@ -770,7 +770,7 @@ static void impact_save_(const char *path, const impact_paths *ppaths,
             }
         }
     }
-    pout = fopen(ptmp, "wb");
+    pout = plat_fopen(ptmp, "wb");
     if (pout)
     {
         pwritten = hx_ll_text((long long)plat_wall_ms());
@@ -800,7 +800,7 @@ static void impact_save_(const char *path, const impact_paths *ppaths,
         }
     }
     if (!pout || fclose(pout) != 0 || plat_replace(ptmp, path) != 0)
-        remove(ptmp);
+        plat_remove(ptmp);
     free(ptmp);
     free(pmap);
     free(porder);

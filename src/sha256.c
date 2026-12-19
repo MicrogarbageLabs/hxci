@@ -4,6 +4,8 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "plat.h"
+
 #define SHA_ROR(x, n) ((((x) >> (n)) | ((x) << (32 - (n)))) & 0xffffffffUL)
 
 static const unsigned long sha_k_[64] = {
@@ -142,7 +144,7 @@ int hx_sha256_file(const char *path, char hex[65])
 {
     unsigned char buffer[65536];
     hx_sha256 ctx;
-    FILE *pfile = fopen(path, "rb");
+    FILE *pfile = plat_fopen(path, "rb");
     size_t got;
     int failed;
 

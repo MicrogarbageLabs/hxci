@@ -138,6 +138,6 @@ void hx_run_finish(hx_run *prun)
 {
     char *plock = hx_path_join(prun->dir, "running.lock");
 
-    remove(plock);
+    plat_remove(plock);
     free(plock);
 }

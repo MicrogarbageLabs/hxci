@@ -244,8 +244,15 @@ void hxtests_debugbreak_(void);
 
 #if defined(_WIN32)
 #include <direct.h>
+#include <wchar.h>
 __declspec(dllimport) int __stdcall IsDebuggerPresent(void);
 __declspec(dllimport) unsigned long long __stdcall GetTickCount64(void);
+__declspec(dllimport) int __stdcall MultiByteToWideChar(unsigned int,
+                                                        unsigned long,
+                                                        const char *, int,
+                                                        wchar_t *, int);
+__declspec(dllimport) unsigned long __stdcall GetFullPathNameW(
+    const wchar_t *, unsigned long, wchar_t *, wchar_t **);
 #else
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -366,6 +373,43 @@ static void hxtests_mkdir_(const char *path)
     _mkdir(path);
 #else
     mkdir(path, 0777);
+#endif
+}
+
+/*
+ * fopen that also opens paths past Windows' 260-character limit (hxci's
+ * run folders can be that deep): it opens an absolute wide path with the
+ * \\?\ prefix. Falls back to fopen for anything it cannot convert.
+ */
+static FILE *hxtests_fopen_(const char *path, const char *mode)
+{
+#if defined(_WIN32)
+    wchar_t wide[HXTESTS_PATH_MAX_];
+    wchar_t full[HXTESTS_PATH_MAX_ + 8];
+    wchar_t wmode[8];
+    unsigned long len;
+    int i;
+
+    if (MultiByteToWideChar(0, 0, path, -1, wide, HXTESTS_PATH_MAX_) <= 0)
+        return fopen(path, mode);
+    for (i = 0; wide[i]; i++)
+    {
+        if (wide[i] == L'/')
+            wide[i] = L'\\';
+    }
+    wcscpy(full, L"\\\\?\\");
+    len = GetFullPathNameW(wide, HXTESTS_PATH_MAX_, full + 4, NULL);
+
+    /* A share (\\server) or a device (\\.\NUL) needs another prefix. */
+    if (len == 0 || len >= HXTESTS_PATH_MAX_ ||
+        (full[4] == L'\\' && full[5] == L'\\'))
+        return fopen(path, mode);
+    for (i = 0; mode[i] && i < 7; i++)
+        wmode[i] = (wchar_t)(unsigned char)mode[i];
+    wmode[i] = L'\0';
+    return _wfopen(full, wmode);
+#else
+    return fopen(path, mode);
 #endif
 }
 
@@ -1078,7 +1122,7 @@ static void hxtests_open_events_(void)
 
     if (penv && *penv)
     {
-        hxtests_g_.events = fopen(penv, "a");
+        hxtests_g_.events = hxtests_fopen_(penv, "a");
         if (!hxtests_g_.events)
             hxtests_fatal_("cannot open events file '%s'", penv);
     }

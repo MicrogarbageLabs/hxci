@@ -178,7 +178,7 @@ void hx_cache_store(const char *cache_dir, const hx_test *ptest,
     hx_json_buf_str(&text, run_name);
     hx_buf_add(&text, "}\n");
     if (hx_write_file(ptmp, text.data) != 0 || plat_replace(ptmp, ppath) != 0)
-        remove(ptmp);
+        plat_remove(ptmp);
 done:
     hx_buf_free(&text);
     free(presults);
@@ -251,7 +251,7 @@ static void cache_drop_(const char *cache_dir, const char *key)
     char *ppath = cache_result_path_(cache_dir, key);
     char *pstored = cache_outputs_path_(cache_dir, key);
 
-    remove(ppath);
+    plat_remove(ppath);
     plat_rmtree(pstored);
     free(ppath);
     free(pstored);

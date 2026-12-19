@@ -132,8 +132,8 @@ static char *graph_run_list_(const char *path, const char *tmp_dir,
     plat_proc_free(pproc);
     ptext = hx_read_file(pout, NULL);
     perr_text = hx_read_file(perr, NULL);
-    remove(pout);
-    remove(perr);
+    plat_remove(pout);
+    plat_remove(perr);
     if (result.signaled || result.code != 0)
     {
         plat_exit_text(&result, message, sizeof message);
@@ -184,7 +184,7 @@ static char *graph_run_libtest_(const char *path, const char *tmp_dir,
     }
     plat_proc_free(pproc);
     ptext = hx_read_file(pout, NULL);
-    remove(pout);
+    plat_remove(pout);
     if (result.signaled || result.code != 0)
     {
         plat_exit_text(&result, message, sizeof message);
@@ -454,7 +454,7 @@ static void graph_save_cache_(const char *cache_dir, const hx_buf *pentries)
     hx_buf_add(&text, "]}\n");
     if (plat_mkdirs(cache_dir) != 0 || hx_write_file(ptmp, text.data) != 0 ||
         plat_replace(ptmp, ppath) != 0)
-        remove(ptmp);
+        plat_remove(ptmp);
     hx_buf_free(&text);
     free(pwritten);
     free(ptmp);

@@ -483,8 +483,22 @@ run that is neither pinned nor running, the cache, `durations.json` and
 scratch files. Pinned and running runs always stay.
 
 Test names are restricted to `[A-Za-z0-9_.-]`, at most 64 characters,
-so they are safe as directory names everywhere. hxci uses `\\?\` long
-paths on Windows.
+so they are safe as directory names everywhere.
+
+**Long paths on Windows.** Run files sit several folders deep under
+`--temp`, so they easily pass Windows' old 260-character limit
+(`MAX_PATH`). Every file call in hxci goes through `plat_win32.c`, which
+turns the path into an absolute wide path with the `\\?\` prefix
+(`\\?\UNC\` for shares; devices such as `NUL` are left alone) and uses
+the wide (`W`) API. hxci's own `fopen`/`remove` calls go through
+`plat_fopen`/`plat_remove` for the same reason. This needs no registry
+setting or manifest. `hxtests.h` opens its events file the same way, and
+Rust's standard library handles long paths itself. What it cannot fix:
+a C test's own `fopen` of a file in a deep `hxtests_dir()` is still
+limited to 260 characters unless Windows' `LongPathsEnabled` setting
+and a `longPathAware` manifest are both in place; a shorter `--temp`
+avoids that. Not covered: a test binary itself stored past the limit
+(`CreateProcess`), and hxci started from such a folder.
 
 ---
 
@@ -773,7 +787,10 @@ commits"), nightly scheduling, and notifications stay in the CI server.
    `pin` / `unpin`, `clean`, the `.gitignore` warning, and plain cargo
    test binaries (`kind = "libtest"`, §4.4). `check_runner`: 325 checks
    with Rust (Windows gcc and MSVC hxci, Cygwin), 262 without (Linux).
-   Still open: `\\?\` long paths on Windows.
+   Long paths on Windows (§8) followed on 2026-12-19: `check_runner`
+   runs C and Rust tests, the cache and `clean` under a `--temp` whose
+   files are well past 260 characters (failed before the change);
+   340 checks on Windows and Cygwin, 274 on Linux.
 
 The runner itself is written in C (it must build wherever the C harness
 does, with no extra toolchain).

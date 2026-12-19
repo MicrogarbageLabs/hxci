@@ -443,6 +443,16 @@ int plat_list_dir(const char *path, plat_dir_fn fn, void *puser)
     return 0;
 }
 
+FILE *plat_fopen(const char *path, const char *mode)
+{
+    return fopen(path, mode);
+}
+
+int plat_remove(const char *path)
+{
+    return remove(path) == 0 ? 0 : -1;
+}
+
 int plat_stat(const char *path, plat_stat_info *pinfo)
 {
     struct stat info;

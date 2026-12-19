@@ -296,17 +296,117 @@ static char *plat_env_block_(const plat_spawn_opts *popts)
     return block.data;
 }
 
+/*
+ * A path for the wide file APIs: absolute, backslashes, "." and ".."
+ * resolved, and the \\?\ prefix (\\?\UNC\ for \\server\share) that lifts
+ * the 260-character limit. NULL if the path cannot be converted; free it.
+ */
+static wchar_t *plat_wide_path_(const char *path)
+{
+    static const wchar_t prefix[] = L"\\\\?\\";
+    static const wchar_t unc[] = L"\\\\?\\UNC\\";
+    wchar_t *pwide;
+    wchar_t *pfull;
+    wchar_t *pout;
+    DWORD need;
+    DWORD len;
+    size_t skip;
+    int count;
+    int i;
+
+    count = MultiByteToWideChar(CP_ACP, 0, path, -1, NULL, 0);
+    if (count <= 0)
+        return NULL;
+    pwide = (wchar_t *)malloc((size_t)count * sizeof(wchar_t));
+    if (!pwide)
+        return NULL;
+    MultiByteToWideChar(CP_ACP, 0, path, -1, pwide, count);
+    if (wcsncmp(pwide, prefix, 4) == 0)
+        return pwide;
+    for (i = 0; pwide[i]; i++)
+    {
+        if (pwide[i] == L'/')
+            pwide[i] = L'\\';
+    }
+    need = GetFullPathNameW(pwide, 0, NULL, NULL);
+    pfull = need ? (wchar_t *)malloc(((size_t)need + 1) * sizeof(wchar_t))
+                 : NULL;
+    len = pfull ? GetFullPathNameW(pwide, need + 1, pfull, NULL) : 0;
+    free(pwide);
+    if (len == 0 || len > need)
+    {
+        free(pfull);
+        return NULL;
+    }
+    /* A device ("NUL" becomes \\.\NUL) is already in its own namespace. */
+    if (wcsncmp(pfull, L"\\\\.\\", 4) == 0)
+        return pfull;
+    pout = (wchar_t *)malloc(((size_t)len + 9) * sizeof(wchar_t));
+    if (pout)
+    {
+        if (pfull[0] == L'\\' && pfull[1] == L'\\')
+        {
+            skip = 2;
+            wcscpy(pout, unc);
+        }
+        else
+        {
+            skip = 0;
+            wcscpy(pout, prefix);
+        }
+        wcscat(pout, pfull + skip);
+    }
+    free(pfull);
+    return pout;
+}
+
+/* A wide path with "\\name" (or "\\*") appended; free it. */
+static wchar_t *plat_wide_join_(const wchar_t *base, const wchar_t *name)
+{
+    size_t len = wcslen(base);
+    wchar_t *pout =
+        (wchar_t *)malloc((len + wcslen(name) + 2) * sizeof(wchar_t));
+
+    if (!pout)
+        return NULL;
+    wcscpy(pout, base);
+    if (len == 0 || base[len - 1] != L'\\')
+        wcscat(pout, L"\\");
+    wcscat(pout, name);
+    return pout;
+}
+
+/* A wide file name in the ANSI code page; free it. */
+static char *plat_narrow_(const wchar_t *text)
+{
+    int count = WideCharToMultiByte(CP_ACP, 0, text, -1, NULL, 0, NULL, NULL);
+    char *pout;
+
+    if (count <= 0)
+        return NULL;
+    pout = (char *)malloc((size_t)count);
+    if (pout)
+        WideCharToMultiByte(CP_ACP, 0, text, -1, pout, count, NULL, NULL);
+    return pout;
+}
+
 static HANDLE plat_open_inheritable_(const char *path, int write)
 {
     SECURITY_ATTRIBUTES attrs;
+    wchar_t *pwide = plat_wide_path_(path);
+    HANDLE handle;
 
+    if (!pwide)
+        return INVALID_HANDLE_VALUE;
     attrs.nLength = sizeof attrs;
     attrs.lpSecurityDescriptor = NULL;
     attrs.bInheritHandle = TRUE;
-    return CreateFileA(path, write ? GENERIC_WRITE : GENERIC_READ,
-                       FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                       &attrs, write ? CREATE_ALWAYS : OPEN_EXISTING,
-                       FILE_ATTRIBUTE_NORMAL, NULL);
+    handle = CreateFileW(pwide, write ? GENERIC_WRITE : GENERIC_READ,
+                         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                         &attrs, write ? CREATE_ALWAYS : OPEN_EXISTING,
+                         FILE_ATTRIBUTE_NORMAL, NULL);
+    free(pwide);
+    return handle;
 }
 
 plat_proc *plat_spawn(const plat_spawn_opts *popts, char *err,
@@ -527,9 +627,57 @@ int plat_interrupted(void)
 
 /* -- files --------------------------------------------------------------- */
 
+FILE *plat_fopen(const char *path, const char *mode)
+{
+    wchar_t *pwide = plat_wide_path_(path);
+    wchar_t wmode[8];
+    FILE *pfile;
+    int i;
+
+    if (!pwide)
+        return NULL;
+    for (i = 0; mode[i] && i < 7; i++)
+        wmode[i] = (wchar_t)(unsigned char)mode[i];
+    wmode[i] = L'\0';
+    pfile = _wfopen(pwide, wmode);
+    free(pwide);
+    return pfile;
+}
+
+int plat_remove(const char *path)
+{
+    wchar_t *pwide = plat_wide_path_(path);
+    int ok;
+
+    if (!pwide)
+        return -1;
+    ok = DeleteFileW(pwide) != 0;
+    free(pwide);
+    return ok ? 0 : -1;
+}
+
+static DWORD plat_attributes_(const char *path)
+{
+    wchar_t *pwide = plat_wide_path_(path);
+    DWORD attrs;
+
+    if (!pwide)
+        return INVALID_FILE_ATTRIBUTES;
+    attrs = GetFileAttributesW(pwide);
+    free(pwide);
+    return attrs;
+}
+
 int plat_mkdir(const char *path)
 {
-    if (CreateDirectoryA(path, NULL))
+    wchar_t *pwide = plat_wide_path_(path);
+    int made;
+
+    if (!pwide)
+        return -1;
+    made = CreateDirectoryW(pwide, NULL) != 0;
+    free(pwide);
+    if (made)
         return 0;
     return plat_is_dir(path) ? 0 : -1;
 }
@@ -559,89 +707,106 @@ int plat_mkdirs(const char *path)
     return result;
 }
 
-int plat_rmtree(const char *path)
+/* Deletes a tree given as a wide \\?\ path; does not follow links. */
+static int plat_rmtree_wide_(const wchar_t *path)
 {
-    WIN32_FIND_DATAA found;
+    WIN32_FIND_DATAW found;
     HANDLE search;
-    char *ppattern;
-    char *pchild;
-    size_t len = strlen(path);
+    wchar_t *ppattern = plat_wide_join_(path, L"*");
+    wchar_t *pchild;
     int result = 0;
 
-    ppattern = (char *)malloc(len + 3);
     if (!ppattern)
         return -1;
-    memcpy(ppattern, path, len);
-    memcpy(ppattern + len, "/*", 3);
-    search = FindFirstFileA(ppattern, &found);
+    search = FindFirstFileW(ppattern, &found);
     free(ppattern);
     if (search != INVALID_HANDLE_VALUE)
     {
         do
         {
-            if (strcmp(found.cFileName, ".") == 0 ||
-                strcmp(found.cFileName, "..") == 0)
+            if (wcscmp(found.cFileName, L".") == 0 ||
+                wcscmp(found.cFileName, L"..") == 0)
                 continue;
-            pchild = (char *)malloc(len + strlen(found.cFileName) + 2);
+            pchild = plat_wide_join_(path, found.cFileName);
             if (!pchild)
             {
                 result = -1;
                 break;
             }
-            sprintf(pchild, "%s/%s", path, found.cFileName);
             if (found.dwFileAttributes & FILE_ATTRIBUTE_READONLY)
-                SetFileAttributesA(pchild, found.dwFileAttributes &
+                SetFileAttributesW(pchild, found.dwFileAttributes &
                                                ~FILE_ATTRIBUTE_READONLY);
             if ((found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) &&
                 !(found.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT))
             {
-                if (plat_rmtree(pchild) != 0)
+                if (plat_rmtree_wide_(pchild) != 0)
                     result = -1;
             }
             else if (found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
             {
-                if (!RemoveDirectoryA(pchild))
+                if (!RemoveDirectoryW(pchild))
                     result = -1;
             }
-            else if (!DeleteFileA(pchild))
+            else if (!DeleteFileW(pchild))
             {
                 result = -1;
             }
             free(pchild);
-        } while (FindNextFileA(search, &found));
+        } while (FindNextFileW(search, &found));
         FindClose(search);
     }
-    if (!RemoveDirectoryA(path))
+    if (!RemoveDirectoryW(path))
         result = -1;
+    return result;
+}
+
+int plat_rmtree(const char *path)
+{
+    wchar_t *pwide = plat_wide_path_(path);
+    DWORD attrs;
+    int result;
+
+    if (!pwide)
+        return -1;
+    attrs = GetFileAttributesW(pwide);
+    if (attrs == INVALID_FILE_ATTRIBUTES)
+        result = -1;
+    else if (!(attrs & FILE_ATTRIBUTE_DIRECTORY))
+        result = DeleteFileW(pwide) ? 0 : -1;
+    else
+        result = plat_rmtree_wide_(pwide);
+    free(pwide);
     return result;
 }
 
 int plat_list_dir(const char *path, plat_dir_fn fn, void *puser)
 {
-    WIN32_FIND_DATAA found;
+    WIN32_FIND_DATAW found;
     HANDLE search;
-    char *ppattern;
-    size_t len = strlen(path);
+    wchar_t *pwide = plat_wide_path_(path);
+    wchar_t *ppattern = pwide ? plat_wide_join_(pwide, L"*") : NULL;
+    char *pname;
+    int more = 1;
 
-    ppattern = (char *)malloc(len + 3);
+    free(pwide);
     if (!ppattern)
         return -1;
-    memcpy(ppattern, path, len);
-    memcpy(ppattern + len, "/*", 3);
-    search = FindFirstFileA(ppattern, &found);
+    search = FindFirstFileW(ppattern, &found);
     free(ppattern);
     if (search == INVALID_HANDLE_VALUE)
         return -1;
     do
     {
-        if (strcmp(found.cFileName, ".") == 0 ||
-            strcmp(found.cFileName, "..") == 0)
+        if (wcscmp(found.cFileName, L".") == 0 ||
+            wcscmp(found.cFileName, L"..") == 0)
             continue;
-        if (!fn(found.cFileName,
-                (found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0,
-                puser))
-            break;
-    } while (FindNextFileA(search, &found));
+        pname = plat_narrow_(found.cFileName);
+        if (pname)
+            more = fn(pname,
+                      (found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0,
+                      puser);
+        free(pname);
+    } while (more && FindNextFileW(search, &found));
     FindClose(search);
     return 0;
 }
@@ -650,8 +815,14 @@ int plat_stat(const char *path, plat_stat_info *pinfo)
 {
     WIN32_FILE_ATTRIBUTE_DATA data;
     unsigned long long ticks;
+    wchar_t *pwide = plat_wide_path_(path);
+    BOOL ok;
 
-    if (!GetFileAttributesExA(path, GetFileExInfoStandard, &data))
+    if (!pwide)
+        return -1;
+    ok = GetFileAttributesExW(pwide, GetFileExInfoStandard, &data);
+    free(pwide);
+    if (!ok)
         return -1;
     pinfo->size = (long long)(((unsigned long long)data.nFileSizeHigh << 32) |
                               data.nFileSizeLow);
@@ -665,12 +836,19 @@ int plat_stat(const char *path, plat_stat_info *pinfo)
 
 int plat_replace(const char *from, const char *to)
 {
-    return MoveFileExA(from, to, MOVEFILE_REPLACE_EXISTING) ? 0 : -1;
+    wchar_t *pfrom = plat_wide_path_(from);
+    wchar_t *pto = plat_wide_path_(to);
+    int ok = pfrom && pto &&
+             MoveFileExW(pfrom, pto, MOVEFILE_REPLACE_EXISTING) != 0;
+
+    free(pfrom);
+    free(pto);
+    return ok ? 0 : -1;
 }
 
 int plat_is_dir(const char *path)
 {
-    DWORD attrs = GetFileAttributesA(path);
+    DWORD attrs = plat_attributes_(path);
 
     return attrs != INVALID_FILE_ATTRIBUTES &&
            (attrs & FILE_ATTRIBUTE_DIRECTORY);
@@ -678,7 +856,7 @@ int plat_is_dir(const char *path)
 
 int plat_is_file(const char *path)
 {
-    DWORD attrs = GetFileAttributesA(path);
+    DWORD attrs = plat_attributes_(path);
 
     return attrs != INVALID_FILE_ATTRIBUTES &&
            !(attrs & FILE_ATTRIBUTE_DIRECTORY);

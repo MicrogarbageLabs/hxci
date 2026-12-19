@@ -1289,6 +1289,65 @@ static void cr_git_warning(void)
     cr_rmtree("src/gw");
 }
 
+/*
+ * A --temp deep enough that every file of a run is past Windows' old
+ * 260-character limit (MAX_PATH). Five 40-character folders under
+ * cr_long, then hxci_temp/runs/<run>/<suite>/<test>/events.jsonl.
+ */
+#define CR_LONG_SEG "long_path_segment_0123456789abcdefghijkl"
+#define CR_LONG                                                       \
+    "cr_long/" CR_LONG_SEG "/" CR_LONG_SEG "/" CR_LONG_SEG "/" CR_LONG_SEG \
+    "/" CR_LONG_SEG
+
+static void cr_long_paths(void)
+{
+    char *ptext;
+
+    cr_rmtree("cr_long");
+    cr_exit(cr_run("--config cache.toml --temp " CR_LONG
+                   " run beta/plain alpha/fails",
+                   "cr_long1.txt"),
+            1, "long paths: run");
+    ptext = cr_slurp("cr_long1.txt");
+    cr_has(ptext, "PASS    beta/plain");
+    cr_has(ptext, "FAIL    alpha/fails (1 of 3 checks failed");
+    cr_has(ptext, "check failed: 1 + 1 == 3 [2 vs 3]");
+    cr_has(ptext, "hxci: 1 passed, 1 failed (");
+    free(ptext);
+
+    cr_exit(cr_run("--config cache.toml --temp " CR_LONG " run beta/plain",
+                   "cr_long2.txt"),
+            0, "long paths: cached");
+    ptext = cr_slurp("cr_long2.txt");
+    cr_has(ptext, "CACHED  beta/plain");
+    free(ptext);
+
+    if (cr_exists(CR_RS))
+    {
+        cr_exit(cr_run("--config rust_cache.toml --temp " CR_LONG
+                       " run rs/passes rs/fails",
+                       "cr_long3.txt"),
+                1, "long paths: Rust");
+        ptext = cr_slurp("cr_long3.txt");
+        cr_has(ptext, "PASS    rs/passes");
+        cr_has(ptext, "rs.rs:18: check failed: 1 + 1 == 3 [2 vs 3]");
+        free(ptext);
+    }
+
+    cr_exit(cr_run("--temp " CR_LONG " runs", "cr_long4.txt"), 0,
+            "long paths: runs");
+    ptext = cr_slurp("cr_long4.txt");
+    cr_has(ptext, "1 passed, 1 failed");
+    free(ptext);
+    cr_exit(cr_run("--temp " CR_LONG " clean --all", "cr_long5.txt"), 0,
+            "long paths: clean --all");
+    ptext = cr_slurp("cr_long5.txt");
+    cr_has(ptext, "hxci: removed ");
+    cr_lacks(ptext, "could not remove");
+    free(ptext);
+    cr_rmtree("cr_long");
+}
+
 /* keep_runs = 3 in hxci.toml. */
 static void cr_retention(void)
 {
@@ -1422,6 +1481,7 @@ int main(void)
     cr_graph();
     cr_manage();
     cr_git_warning();
+    cr_long_paths();
     cr_retention();
     printf("check_runner: %d of %d checks passed\n", cr_count - cr_failures,
            cr_count);

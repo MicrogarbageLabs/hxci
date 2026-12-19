@@ -159,7 +159,7 @@ void hx_vec_free(hx_vec *pvec)
 
 char *hx_read_file(const char *path, size_t *psize)
 {
-    FILE *pfile = fopen(path, "rb");
+    FILE *pfile = plat_fopen(path, "rb");
     hx_buf text = { NULL, 0, 0 };
     char chunk[4096];
     size_t got;
@@ -177,7 +177,7 @@ char *hx_read_file(const char *path, size_t *psize)
 
 int hx_write_file(const char *path, const char *text)
 {
-    FILE *pfile = fopen(path, "wb");
+    FILE *pfile = plat_fopen(path, "wb");
     size_t len = strlen(text);
     int ok;
 
@@ -402,14 +402,14 @@ long long hx_text_ll(const char *text, long long fallback)
 int hx_copy_file(const char *from, const char *to)
 {
     char buffer[65536];
-    FILE *pin = fopen(from, "rb");
+    FILE *pin = plat_fopen(from, "rb");
     FILE *pout;
     size_t got;
     int failed = 0;
 
     if (!pin)
         return -1;
-    pout = fopen(to, "wb");
+    pout = plat_fopen(to, "wb");
     if (!pout)
     {
         fclose(pin);

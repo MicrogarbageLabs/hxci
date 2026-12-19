@@ -792,11 +792,11 @@ static void sched_save_durations_(const hx_sched *psched)
         pdoc = hx_json_parse(ptext, message, sizeof message);
     if (pdoc)
         ptests = hx_json_get(pdoc, "tests");
-    pfile = fopen(ptmp, "wb");
+    pfile = plat_fopen(ptmp, "wb");
     if (pfile)
         sched_write_durations_(psched, pfile, ptests);
     if (!pfile || fclose(pfile) != 0 || plat_replace(ptmp, ppath) != 0)
-        remove(ptmp);
+        plat_remove(ptmp);
     hx_json_free(pdoc);
     free(ptext);
     free(ptmp);
@@ -980,7 +980,7 @@ static int sched_write_junit_(const hx_sched *psched, const char *path,
     const char **psuites;
     sched_tally all;
     sched_tally one;
-    FILE *pfile = fopen(path, "wb");
+    FILE *pfile = plat_fopen(path, "wb");
     int nsuites = 0;
     int i;
     int s;
@@ -1103,7 +1103,7 @@ static int sched_report_(hx_sched *psched, long ms, int jobs, int code)
             code = 2;
     }
     ppath = hx_path_join(psched->run->dir, "summary.json");
-    pfile = fopen(ppath, "wb");
+    pfile = plat_fopen(ppath, "wb");
     if (pfile)
     {
         sched_write_summary_(psched, pfile, ms, jobs, code);

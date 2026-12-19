@@ -90,6 +90,17 @@ int plat_interrupted(void);
 
 /* -- files --------------------------------------------------------------- */
 
+/*
+ * On Windows every path below may be longer than 260 characters: it is
+ * made absolute and given the \\?\ prefix for the wide (W) file APIs.
+ * Paths are in the ANSI code page, as argv and the rest of hxci are.
+ */
+
+/* fopen and remove that take such paths. */
+#include <stdio.h>
+FILE *plat_fopen(const char *path, const char *mode);
+int plat_remove(const char *path);
+
 /* 0 when the directory exists afterwards. */
 int plat_mkdir(const char *path);
 int plat_mkdirs(const char *path);
