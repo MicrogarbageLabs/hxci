@@ -1,6 +1,7 @@
 # Builds hxci and runs its self-tests (tests/harness/check.c and
 # tests/runner/check_runner.c) on every push and pull request. The runners
-# have Rust, so the Rust harness and plain cargo test checks run too.
+# have Rust, so the Rust harness and plain cargo test checks run too. The
+# cygwin job builds with Cygwin's own gcc and Rust.
 name: ci
 
 on:
@@ -51,3 +52,32 @@ jobs:
       - name: Build and self-test
         shell: powershell
         run: .\build.ps1
+
+  # Cygwin's own gcc and Rust (the x86_64-pc-cygwin target), through
+  # build.sh: hxci's POSIX layer on a Windows kernel, and the .ctors
+  # registration path of the Rust harness.
+  cygwin:
+    name: Cygwin (gcc, Rust)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: C:\cygwin\bin\bash.exe --noprofile --norc -o igncr -eo pipefail '{0}'
+    steps:
+      - name: No CRLF in the checkout
+        shell: powershell
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - uses: cygwin/cygwin-install-action@v4
+        with:
+          packages: gcc-core git cargo rustc
+      - name: Versions
+        run: |
+          export PATH=/usr/local/bin:/usr/bin:$PATH
+          gcc --version | head -n 1
+          cargo --version
+          rustc -vV
+          git --version
+      - name: Build and self-test
+        run: |
+          export PATH=/usr/local/bin:/usr/bin:$PATH
+          CC=gcc ./build.sh
