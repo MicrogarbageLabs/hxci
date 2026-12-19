@@ -46,8 +46,17 @@ if command -v cargo > /dev/null 2>&1; then
     echo "== $(cargo --version)"
     cargo build --release --offline --manifest-path rust/Cargo.toml \
         --target-dir "$OUT/cargo"
-    cargo build --release --offline --manifest-path rust/Cargo.toml \
-        --target-dir "$OUT/cargo" -p hxtests-fixtures --test libtest_demo
+    # The test binary's path comes from cargo itself: where it keeps test
+    # executables differs between versions.
+    libtest=$(cargo build --release --offline --manifest-path rust/Cargo.toml \
+        --target-dir "$OUT/cargo" -p hxtests-fixtures --test libtest_demo \
+        --message-format=json |
+        grep '"reason":"compiler-artifact"' | grep '"name":"libtest_demo"' |
+        sed -n 's/.*"executable":"\([^"]*\)".*/\1/p' | tail -n 1)
+    if [ -z "$libtest" ]; then
+        echo "cargo did not report the libtest_demo executable" >&2
+        exit 1
+    fi
     mkdir -p "$OUT/runner/rust/bad"
     for name in run_tests_rs run_tests_rscrash run_tests_rscycle; do
         dest="$OUT/runner/rust"
@@ -60,9 +69,7 @@ if command -v cargo > /dev/null 2>&1; then
     # A plain cargo test binary keeps cargo's "-<hash>" name: hxci strips it.
     rm -rf "$OUT/runner/libtest"
     mkdir -p "$OUT/runner/libtest"
-    newest=$(ls -t "$OUT/cargo/release/deps/"libtest_demo-* | grep -v '\.d$' |
-             grep -v '\.pdb$' | head -n 1)
-    cp "$newest" "$OUT/runner/libtest/"
+    cp "$libtest" "$OUT/runner/libtest/"
 else
     echo "== cargo: not found, Rust skipped"
 fi

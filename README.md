@@ -1,5 +1,7 @@
 # hxci
 
+[![ci](https://github.com/MicrogarbageLabs/hxci/actions/workflows/ci.yml/badge.svg)](https://github.com/MicrogarbageLabs/hxci/actions/workflows/ci.yml)
+
 A test runner for C and Rust that knows how tests depend on each other.
 
 Tests declare what they need (`deps`), and hxci runs every test binary in a

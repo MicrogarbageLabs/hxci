@@ -730,6 +730,15 @@ A CI server, nightly script, or git hook needs only:
 Commit batching ("wait a few minutes and test the tip of several
 commits"), nightly scheduling, and notifications stay in the CI server.
 
+### hxci's own CI
+
+`.github/workflows/ci.yml` runs `build.sh` on Linux (gcc and clang) and
+macOS (clang), and `build.ps1` on Windows (MinGW gcc and MSVC builds of
+hxci, Rust from the runner: the MSVC target), on every push and pull
+request. The runners have Rust and git, so the Rust, libtest, `--since`
+and `.gitignore` checks run too. Not covered there: Cygwin (checked by
+hand).
+
 ---
 
 ## 13. Milestones

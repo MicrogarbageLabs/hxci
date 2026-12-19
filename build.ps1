@@ -72,9 +72,7 @@ function Copy-Rust([string]$out)
     $libtest = Join-Path $out 'runner\libtest'
     if (Test-Path $libtest) { Remove-Item $libtest -Recurse -Force }
     New-Item -ItemType Directory -Force $libtest | Out-Null
-    Get-ChildItem 'build\cargo\release\deps\libtest_demo-*.exe' |
-        Sort-Object LastWriteTime -Descending | Select-Object -First 1 |
-        Copy-Item -Destination $libtest
+    Copy-Item $script:libtestExe -Destination $libtest
 }
 
 function Invoke-Checks([string]$out, [string]$label)
@@ -137,11 +135,27 @@ try
                                             '--target-dir', 'build\cargo')
             if ($code -eq 0)
             {
-                $code = Invoke-Native $cargo @('build', '--release', '--offline',
-                                                '--manifest-path', 'rust\Cargo.toml',
-                                                '--target-dir', 'build\cargo',
-                                                '-p', 'hxtests-fixtures',
-                                                '--test', 'libtest_demo')
+                # The test binary's path comes from cargo itself: where it
+                # keeps test executables differs between versions.
+                $saved = $ErrorActionPreference
+                $ErrorActionPreference = 'Continue'
+                $messages = & $cargo build --release --offline `
+                    --manifest-path rust\Cargo.toml --target-dir build\cargo `
+                    -p hxtests-fixtures --test libtest_demo `
+                    --message-format=json 2>$null
+                $code = $LASTEXITCODE
+                $ErrorActionPreference = $saved
+                $script:libtestExe = $messages |
+                    Where-Object { $_ -like '{*' } |
+                    ForEach-Object { $_ | ConvertFrom-Json } |
+                    Where-Object { $_.reason -eq 'compiler-artifact' -and
+                                   $_.target.name -eq 'libtest_demo' -and
+                                   $_.executable } |
+                    Select-Object -Last 1 -ExpandProperty executable
+                if ($code -eq 0 -and -not $script:libtestExe)
+                {
+                    throw 'cargo did not report the libtest_demo executable'
+                }
             }
         }
         finally
