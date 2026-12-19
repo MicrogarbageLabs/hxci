@@ -29,12 +29,14 @@
  *
  * Compilers: GCC and Clang (any target) register tests with constructor
  * functions, MSVC and clang-cl with a .CRT$XCU pointer. Platform code is
- * limited to debugger detection, mkdir and a millisecond clock.
+ * limited to debugger detection, opening files, mkdir, reading the
+ * environment (wide and UTF-8 on Windows) and a millisecond clock.
  */
 #ifndef HXTESTS_H
 #define HXTESTS_H
 
 #include <stddef.h>
+#include <stdio.h>
 
 #define HXTESTS_PROTOCOL 1
 #define HXTESTS_MAX_DEPS 16
@@ -85,6 +87,16 @@ const char *hxtests_dir(void);
  * Asking for a test that is not a declared dependency fails the test.
  */
 const char *hxtests_dep_dir(const char *dep);
+
+/*
+ * fopen and mkdir for paths under hxtests_dir() and hxtests_dep_dir().
+ * On Windows those paths are UTF-8 and can pass 260 characters, which
+ * plain fopen and mkdir cannot handle; these can. A path that is not valid
+ * UTF-8 is read in the ANSI code page instead. Elsewhere they are plain
+ * fopen and mkdir. hxtests_mkdir returns 0 when the folder was made.
+ */
+FILE *hxtests_fopen(const char *path, const char *mode);
+int hxtests_mkdir(const char *path);
 
 /* A free-form note: an event under hxci, a printed line otherwise. */
 void hxtests_note(const char *fmt, ...);
@@ -266,6 +278,11 @@ __declspec(dllimport) int __stdcall MultiByteToWideChar(unsigned int,
                                                         unsigned long,
                                                         const char *, int,
                                                         wchar_t *, int);
+__declspec(dllimport) int __stdcall WideCharToMultiByte(unsigned int,
+                                                        unsigned long,
+                                                        const wchar_t *, int,
+                                                        char *, int,
+                                                        const char *, int *);
 __declspec(dllimport) unsigned long __stdcall GetFullPathNameW(
     const wchar_t *, unsigned long, wchar_t *, wchar_t **);
 #else
@@ -395,42 +412,45 @@ void hxtests_debugbreak_(void)
 #endif
 }
 
-static void hxtests_mkdir_(const char *path)
-{
 #if defined(_WIN32)
-    _mkdir(path);
-#else
-    mkdir(path, 0777);
-#endif
-}
-
 /*
- * fopen that also opens paths past Windows' 260-character limit (hxci's
- * run folders can be that deep): it opens an absolute wide path with the
- * \\?\ prefix. Falls back to fopen for anything it cannot convert.
+ * A path for the wide file APIs: UTF-8 (or, when not valid UTF-8, the
+ * ANSI code page), made absolute with the \\?\ prefix that lifts the
+ * 260-character limit. 0 when it cannot be; then plain fopen/mkdir.
  */
-static FILE *hxtests_fopen_(const char *path, const char *mode)
+static int hxtests_wide_path_(const char *path, wchar_t *full, int size)
 {
-#if defined(_WIN32)
     wchar_t wide[HXTESTS_PATH_MAX_];
-    wchar_t full[HXTESTS_PATH_MAX_ + 8];
-    wchar_t wmode[8];
     unsigned long len;
     int i;
 
-    if (MultiByteToWideChar(0, 0, path, -1, wide, HXTESTS_PATH_MAX_) <= 0)
-        return fopen(path, mode);
+    /* 65001 is CP_UTF8, 8 is MB_ERR_INVALID_CHARS, 0 is CP_ACP. */
+    if (MultiByteToWideChar(65001, 8, path, -1, wide,
+                            HXTESTS_PATH_MAX_) <= 0 &&
+        MultiByteToWideChar(0, 0, path, -1, wide, HXTESTS_PATH_MAX_) <= 0)
+        return 0;
     for (i = 0; wide[i]; i++)
     {
         if (wide[i] == L'/')
             wide[i] = L'\\';
     }
     wcscpy(full, L"\\\\?\\");
-    len = GetFullPathNameW(wide, HXTESTS_PATH_MAX_, full + 4, NULL);
+    len = GetFullPathNameW(wide, (unsigned long)size - 4, full + 4, NULL);
 
     /* A share (\\server) or a device (\\.\NUL) needs another prefix. */
-    if (len == 0 || len >= HXTESTS_PATH_MAX_ ||
-        (full[4] == L'\\' && full[5] == L'\\'))
+    return len != 0 && len < (unsigned long)size - 4 &&
+           !(full[4] == L'\\' && full[5] == L'\\');
+}
+#endif
+
+FILE *hxtests_fopen(const char *path, const char *mode)
+{
+#if defined(_WIN32)
+    wchar_t full[HXTESTS_PATH_MAX_ + 8];
+    wchar_t wmode[8];
+    int i;
+
+    if (!hxtests_wide_path_(path, full, HXTESTS_PATH_MAX_ + 8))
         return fopen(path, mode);
     for (i = 0; mode[i] && i < 7; i++)
         wmode[i] = (wchar_t)(unsigned char)mode[i];
@@ -438,6 +458,49 @@ static FILE *hxtests_fopen_(const char *path, const char *mode)
     return _wfopen(full, wmode);
 #else
     return fopen(path, mode);
+#endif
+}
+
+int hxtests_mkdir(const char *path)
+{
+#if defined(_WIN32)
+    wchar_t full[HXTESTS_PATH_MAX_ + 8];
+
+    if (!hxtests_wide_path_(path, full, HXTESTS_PATH_MAX_ + 8))
+        return _mkdir(path) == 0 ? 0 : -1;
+    return _wmkdir(full) == 0 ? 0 : -1;
+#else
+    return mkdir(path, 0777) == 0 ? 0 : -1;
+#endif
+}
+
+/*
+ * An environment variable, empty counting as unset; 1 when set. On
+ * Windows read wide and given as UTF-8, so paths hxci passes keep every
+ * character whatever the ANSI code page.
+ */
+static int hxtests_getenv_(const char *name, char *out, size_t size)
+{
+#if defined(_WIN32)
+    wchar_t wname[128];
+    const wchar_t *pvalue;
+    size_t i;
+
+    for (i = 0; name[i] && i < 127; i++)
+        wname[i] = (wchar_t)(unsigned char)name[i];
+    wname[i] = L'\0';
+    pvalue = _wgetenv(wname);
+    if (!pvalue || !*pvalue)
+        return 0;
+    return WideCharToMultiByte(65001, 0, pvalue, -1, out, (int)size, NULL,
+                               NULL) > 0;
+#else
+    const char *pvalue = getenv(name);
+
+    if (!pvalue || !*pvalue || strlen(pvalue) >= size)
+        return 0;
+    strcpy(out, pvalue);
+    return 1;
 #endif
 }
 
@@ -570,11 +633,11 @@ static void hxtests_mkdirs_(char *path)
         {
             saved = *pscan;
             *pscan = '\0';
-            hxtests_mkdir_(path);
+            hxtests_mkdir(path);
             *pscan = saved;
         }
     }
-    hxtests_mkdir_(path);
+    hxtests_mkdir(path);
 }
 
 static void hxtests_json_str_(FILE *pfile, const char *text)
@@ -812,7 +875,7 @@ static void hxtests_set_suite_(const char *argv0)
 void hxtests_init(int argc, char **argv)
 {
     const char *parg;
-    const char *penv;
+    char assert_mode[16];
     int i;
 
     hxtests_g_.program = argc > 0 && argv[0] ? argv[0] : "run_tests";
@@ -855,9 +918,9 @@ void hxtests_init(int argc, char **argv)
             hxtests_g_.ids[hxtests_g_.nids++] = argv[i];
         }
     }
-    penv = getenv("HXCI_ASSERT");
-    if (hxtests_g_.mode == HXTESTS_MODE_UNSET_ && penv && *penv)
-        hxtests_g_.mode = hxtests_parse_mode_(penv);
+    if (hxtests_g_.mode == HXTESTS_MODE_UNSET_ &&
+        hxtests_getenv_("HXCI_ASSERT", assert_mode, sizeof assert_mode))
+        hxtests_g_.mode = hxtests_parse_mode_(assert_mode);
     hxtests_collect_();
     hxtests_validate_();
     hxtests_g_.debugger = hxtests_debugger_present_();
@@ -1056,19 +1119,14 @@ void hxtests_note(const char *fmt, ...)
 const char *hxtests_dir(void)
 {
     const hxtests_def *pdef = hxtests_g_.current;
-    const char *penv = NULL;
 
     if (!pdef)
         return NULL;
     if (hxtests_g_.dir[0] != '\0')
         return hxtests_g_.dir;
-    if (hxtests_g_.action == HXTESTS_ACT_HXCI_RUN_)
-        penv = getenv("HXCI_TEST_DIR");
-    if (penv && *penv)
-    {
-        snprintf(hxtests_g_.dir, sizeof hxtests_g_.dir, "%s", penv);
-    }
-    else
+    if (hxtests_g_.action != HXTESTS_ACT_HXCI_RUN_ ||
+        !hxtests_getenv_("HXCI_TEST_DIR", hxtests_g_.dir,
+                         sizeof hxtests_g_.dir))
     {
         snprintf(hxtests_g_.dir, sizeof hxtests_g_.dir,
                  "hxci_temp/standalone/%s/%s", hxtests_suite_of_(pdef),
@@ -1081,7 +1139,6 @@ const char *hxtests_dir(void)
 const char *hxtests_dep_dir(const char *dep)
 {
     const hxtests_def *pdef = hxtests_g_.current;
-    const char *penv = NULL;
     const char *pslash;
     char want[HXTESTS_ID_MAX_];
     char have[HXTESTS_ID_MAX_];
@@ -1107,16 +1164,11 @@ const char *hxtests_dep_dir(const char *dep)
     if (hxtests_g_.dep_dirs[index][0] == '\0')
     {
         pslash = strchr(want, '/');
-        if (hxtests_g_.action == HXTESTS_ACT_HXCI_RUN_)
-        {
-            snprintf(text, sizeof text, "HXCI_DEP_DIR_%.*s__%s",
-                     (int)(pslash - want), want, pslash + 1);
-            penv = getenv(text);
-        }
-        if (penv && *penv)
-            snprintf(hxtests_g_.dep_dirs[index], HXTESTS_PATH_MAX_, "%s",
-                     penv);
-        else
+        snprintf(text, sizeof text, "HXCI_DEP_DIR_%.*s__%s",
+                 (int)(pslash - want), want, pslash + 1);
+        if (hxtests_g_.action != HXTESTS_ACT_HXCI_RUN_ ||
+            !hxtests_getenv_(text, hxtests_g_.dep_dirs[index],
+                             HXTESTS_PATH_MAX_))
             snprintf(hxtests_g_.dep_dirs[index], HXTESTS_PATH_MAX_,
                      "hxci_temp/standalone/%s", want);
     }
@@ -1149,13 +1201,13 @@ static void hxtests_catch_signals_(void)
 
 static void hxtests_open_events_(void)
 {
-    const char *penv = getenv("HXCI_EVENTS");
+    char path[HXTESTS_PATH_MAX_];
 
-    if (penv && *penv)
+    if (hxtests_getenv_("HXCI_EVENTS", path, sizeof path))
     {
-        hxtests_g_.events = hxtests_fopen_(penv, "a");
+        hxtests_g_.events = hxtests_fopen(path, "a");
         if (!hxtests_g_.events)
-            hxtests_fatal_("cannot open events file '%s'", penv);
+            hxtests_fatal_("cannot open events file '%s'", path);
     }
     if (hxtests_g_.mode == HXTESTS_MODE_LOG_ && !hxtests_g_.events)
         hxtests_g_.mode = HXTESTS_MODE_PRINT_;

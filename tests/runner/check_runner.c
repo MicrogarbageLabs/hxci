@@ -14,6 +14,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <sys/stat.h>
+#include <sys/types.h>
 
 #if defined(_WIN32)
 #include <direct.h>
@@ -1311,15 +1313,20 @@ static void cr_long_paths(void)
     char *ptext;
 
     cr_rmtree("cr_long");
+    /* alpha/setup and its dependents use hxtests_fopen in deep folders. */
     cr_exit(cr_run("--config cache.toml --temp " CR_LONG
-                   " run beta/plain alpha/fails",
+                   " run beta/plain alpha/fails alpha/uses_setup"
+                   " beta/needs_alpha",
                    "cr_long1.txt"),
             1, "long paths: run");
     ptext = cr_slurp("cr_long1.txt");
     cr_has(ptext, "PASS    beta/plain");
+    cr_has(ptext, "PASS    alpha/setup");
+    cr_has(ptext, "PASS    alpha/uses_setup");
+    cr_has(ptext, "PASS    beta/needs_alpha");
     cr_has(ptext, "FAIL    alpha/fails (1 of 3 checks failed");
     cr_has(ptext, "check failed: 1 + 1 == 3 [2 vs 3]");
-    cr_has(ptext, "hxci: 1 passed, 1 failed (");
+    cr_has(ptext, "hxci: 4 passed, 1 failed (");
     free(ptext);
 
     cr_exit(cr_run("--config cache.toml --temp " CR_LONG " run beta/plain",
@@ -1332,11 +1339,12 @@ static void cr_long_paths(void)
     if (cr_exists(CR_RS))
     {
         cr_exit(cr_run("--config rust_cache.toml --temp " CR_LONG
-                       " run rs/passes rs/fails",
+                       " run rs/passes rs/fails rs/uses_c_setup",
                        "cr_long3.txt"),
                 1, "long paths: Rust");
         ptext = cr_slurp("cr_long3.txt");
         cr_has(ptext, "PASS    rs/passes");
+        cr_has(ptext, "PASS    rs/uses_c_setup");
         cr_has(ptext, "rs.rs:18: check failed: 1 + 1 == 3 [2 vs 3]");
         free(ptext);
     }
@@ -1344,7 +1352,7 @@ static void cr_long_paths(void)
     cr_exit(cr_run("--temp " CR_LONG " runs", "cr_long4.txt"), 0,
             "long paths: runs");
     ptext = cr_slurp("cr_long4.txt");
-    cr_has(ptext, "1 passed, 1 failed");
+    cr_has(ptext, "4 passed, 1 failed");
     free(ptext);
     cr_exit(cr_run("--temp " CR_LONG " clean --all", "cr_long5.txt"), 0,
             "long paths: clean --all");
@@ -1353,6 +1361,69 @@ static void cr_long_paths(void)
     cr_lacks(ptext, "could not remove");
     free(ptext);
     cr_rmtree("cr_long");
+}
+
+/*
+ * Paths outside the ANSI code page: the run folder is named in Greek and
+ * Chinese, given in a config file so this checker's own command lines (in
+ * the ANSI code page on Windows) stay ASCII. C and Rust tests write and
+ * read their output folders there, and the folder must exist under its
+ * real name, not a code-page mangling of it.
+ */
+#define CR_UTF8_NAME \
+    "\xcf\x84\xce\xb5\xcf\x83\xcf\x84_\xe6\xb8\xac\xe8\xa9\xa6"
+
+static int cr_utf8_exists(void)
+{
+#if defined(_WIN32)
+    struct _stat info;
+
+    return _wstat(L"cr_utf8\\\u03c4\u03b5\u03c3\u03c4_\u6e2c\u8a66",
+                  &info) == 0;
+#else
+    struct stat info;
+
+    return stat("cr_utf8/" CR_UTF8_NAME, &info) == 0;
+#endif
+}
+
+static void cr_utf8(void)
+{
+    int rust = cr_exists(CR_RS);
+    char *ptext;
+
+    cr_rmtree("cr_utf8");
+    cr_write("utf8.toml", rust ? "temp = \"cr_utf8/" CR_UTF8_NAME "\"\n"
+                                 "[[binaries]]\n"
+                                 "glob = \"run_tests_*\"\n"
+                                 "[[binaries]]\n"
+                                 "glob = \"rust/run_tests_*\"\n"
+                               : "temp = \"cr_utf8/" CR_UTF8_NAME "\"\n"
+                                 "[[binaries]]\n"
+                                 "glob = \"run_tests_*\"\n");
+    cr_exit(cr_run(rust ? "--config utf8.toml run alpha/uses_setup "
+                          "beta/needs_alpha rs/uses_c_setup"
+                        : "--config utf8.toml run alpha/uses_setup "
+                          "beta/needs_alpha",
+                   "cr_utf8_1.txt"),
+            0, "utf8: run");
+    ptext = cr_slurp("cr_utf8_1.txt");
+    cr_has(ptext, "PASS    alpha/setup");
+    cr_has(ptext, "PASS    alpha/uses_setup");
+    cr_has(ptext, "PASS    beta/needs_alpha");
+    if (rust)
+        cr_has(ptext, "PASS    rs/uses_c_setup");
+    cr_has(ptext, CR_UTF8_NAME);
+    free(ptext);
+    cr_that(cr_utf8_exists(), "utf8: the run folder has its real name", NULL);
+
+    cr_exit(cr_run("--config utf8.toml run alpha/uses_setup",
+                   "cr_utf8_2.txt"),
+            0, "utf8: cached");
+    ptext = cr_slurp("cr_utf8_2.txt");
+    cr_has(ptext, "CACHED  alpha/uses_setup");
+    free(ptext);
+    cr_rmtree("cr_utf8");
 }
 
 static void cr_clear_flaky(void)
@@ -1583,6 +1654,7 @@ int main(void)
     cr_manage();
     cr_git_warning();
     cr_long_paths();
+    cr_utf8();
     cr_retries();
     cr_retention();
     printf("check_runner: %d of %d checks passed\n", cr_count - cr_failures,

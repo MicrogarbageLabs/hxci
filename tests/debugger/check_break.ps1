@@ -44,15 +44,19 @@ $installer = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer"
 $vs = & (Join-Path $installer 'vswhere.exe') -latest -products * -property installationPath
 $vcvars = Join-Path $vs 'VC\Auxiliary\Build\vcvars64.bat'
 $bat = Join-Path $out 'build.bat'
+$cl = "cl /nologo /Zi /Od /W4 /WX /D_CRT_SECURE_NO_WARNINGS /Iinclude " +
+      "/Fo$out\ /Fd$out\dbg_break.pdb /Fe$out\dbg_break.exe " +
+      "tests\debugger\dbg_break.c || exit /b 1"
 Set-Content -Path $bat -Encoding ascii -Value @(
     '@echo off',
     "call `"$vcvars`" >nul || exit /b 1",
     "cd /d `"$root`"",
-    "cl /nologo /Zi /Od /W4 /WX /D_CRT_SECURE_NO_WARNINGS /Iinclude " +
-    "/Fo$out\ /Fd$out\dbg_break.pdb /Fe$out\dbg_break.exe " +
-    "tests\debugger\dbg_break.c || exit /b 1")
+    $cl)
 & cmd.exe /c $bat
-if ($LASTEXITCODE -ne 0) { throw 'msvc build of dbg_break failed' }
+if ($LASTEXITCODE -ne 0 -or -not (Test-Path (Join-Path $out 'dbg_break.exe')))
+{
+    throw 'msvc build of dbg_break failed'
+}
 
 $ok = Test-Break (Join-Path $out 'dbg_break.exe') (Join-Path $root 'tests\debugger\dbg_break.c')
 

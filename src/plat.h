@@ -1,7 +1,9 @@
 /*
  * plat.h - the only place hxci touches the operating system directly.
  * plat_win32.c implements it on Windows, plat_posix.c everywhere else.
- * Paths use '/' as separator on every platform.
+ * Paths use '/' as separator on every platform. Text is UTF-8: on Windows
+ * plat converts to and from the wide APIs (a path that is not valid UTF-8
+ * is read in the ANSI code page instead).
  */
 #ifndef HXCI_PLAT_H
 #define HXCI_PLAT_H
@@ -83,6 +85,12 @@ void plat_exit_text(const plat_exit *pexit, char *out, size_t size);
 
 long plat_pid(void);
 int plat_pid_alive(long pid);
+
+/*
+ * Call first in main. On Windows: replaces argv with the UTF-8 command
+ * line and sets the console to UTF-8 until exit. Elsewhere: nothing.
+ */
+void plat_utf8_args(int *pargc, char ***pargv);
 
 /* Ctrl+C / SIGINT / SIGTERM set a flag instead of ending hxci. */
 void plat_catch_interrupt(void);

@@ -321,6 +321,13 @@ BLOCKED net/uses_fixture (cfixtures/net_init is in another binary: run under hxc
 hxtests: 4 passed, 1 failed, 2 blocked
 ```
 
+Test code opens files in `hxtests_dir()` and `hxtests_dep_dir()` with
+`hxtests_fopen(path, mode)` and makes folders there with
+`hxtests_mkdir(path)`. On Windows those paths are UTF-8 and can pass 260
+characters, which plain `fopen` and `_mkdir` cannot handle; elsewhere the
+two are plain `fopen` and `mkdir`. Rust tests use `std::fs`, which
+handles both itself.
+
 Standalone, `hxtests_dir()` is `hxci_temp/standalone/<suite>/<name>`
 relative to the working directory. It is created if missing and reused,
 not emptied, between standalone runs. `hxtests_dep_dir` points at the
@@ -352,13 +359,21 @@ What a failure *does* is set by the mode:
 
 | Mode | On failure |
 |---|---|
-| `break` | Print, then `__debugbreak()` / `raise(SIGTRAP)` if a debugger is attached, otherwise act as `print`. |
+| `break` | Print, then trap (`__debugbreak()`, `int3`, `brk`) if a debugger is attached, so it stops on the assert's own line; otherwise act as `print`. |
 | `print` | Print `file:line: expr (a vs b)` to stderr. |
 | `log` | Append an event to `HXCI_EVENTS`. |
 | `count` | Record silently; only the totals are reported. |
 
 Default: `log` under hxci, `break` when running standalone with a
 debugger attached, `print` otherwise.
+
+A debugger is detected with `IsDebuggerPresent` on Windows and Cygwin,
+`TracerPid` in `/proc/self/status` on Linux, and `P_TRACED` from
+`sysctl` on macOS; on other systems break mode acts as `print`. On x86
+the trap is `int3` followed by a `nop`, so the stopped program counter
+is still inside the assert's line rather than on the next one. CI checks
+this under gdb (Linux, Cygwin), lldb (macOS) and cdb (Windows), for C
+and Rust (§12).
 
 ---
 
@@ -494,13 +509,20 @@ turns the path into an absolute wide path with the `\\?\` prefix
 (`\\?\UNC\` for shares; devices such as `NUL` are left alone) and uses
 the wide (`W`) API. hxci's own `fopen`/`remove` calls go through
 `plat_fopen`/`plat_remove` for the same reason. This needs no registry
-setting or manifest. `hxtests.h` opens its events file the same way, and
-Rust's standard library handles long paths itself. What it cannot fix:
-a C test's own `fopen` of a file in a deep `hxtests_dir()` is still
-limited to 260 characters unless Windows' `LongPathsEnabled` setting
-and a `longPathAware` manifest are both in place; a shorter `--temp`
-avoids that. Not covered: a test binary itself stored past the limit
-(`CreateProcess`), and hxci started from such a folder.
+setting or manifest. `hxtests.h` does the same for its events file and
+for test code through `hxtests_fopen` / `hxtests_mkdir` (§5), and Rust's
+standard library handles long paths itself. Not covered: a test binary
+itself stored past the limit (`CreateProcess`), and hxci started from
+such a folder.
+
+**Text on Windows is UTF-8.** hxci reads its command line, environment
+and working folder through the wide API and keeps everything as UTF-8,
+which is also what git (`-z`), `hxci.toml` and MSVC's dependency JSON
+use. It passes the environment to tests as wide text, and the C harness
+reads it back as UTF-8, so a `--temp` or test folder named in any
+script works whatever the ANSI code page. Text that is not valid UTF-8
+(a depfile written in the ANSI code page, say) is read in the ANSI code
+page instead. The console is switched to UTF-8 while hxci runs.
 
 ---
 
@@ -746,9 +768,14 @@ macOS (clang) and Cygwin (Cygwin's own gcc and Rust, the
 `x86_64-pc-cygwin` target), and `build.ps1` on Windows (MinGW gcc and
 MSVC builds of hxci, Rust from the runner: the MSVC target), on every
 push and pull request. Every job has Rust and git, so the Rust, libtest,
-`--since` and `.gitignore` checks run too: 85 harness and 367 runner
-checks in every job (83 harness checks for the MSVC build). Not covered
-there: break mode with a real debugger attached.
+`--since` and `.gitignore` checks run too: 85 harness and 380 runner
+checks in every job (83 harness checks for the MSVC build).
+
+Each job also runs `tests/debugger/`: a C and a Rust test with one
+failing check, run under a real debugger with no `--assert` flag (gdb on
+Linux and Cygwin, lldb on macOS, cdb on Windows with an MSVC build). It
+passes only when the debugger stopped with the failing check's own line
+on the stack.
 
 macOS note: `hxtests.h` detects a debugger with `sysctl`, which needs
 BSD types that `_POSIX_C_SOURCE` / `_XOPEN_SOURCE` hide. In a file
@@ -817,6 +844,11 @@ and break mode behaves like print.
    runs C and Rust tests, the cache and `clean` under a `--temp` whose
    files are well past 260 characters (failed before the change);
    340 checks on Windows and Cygwin, 274 on Linux.
+   UTF-8 paths on Windows and `hxtests_fopen` / `hxtests_mkdir` followed
+   the same day: C and Rust tests run with their run folder named in
+   Greek and Chinese, and the C fixtures open files in deep folders; 380
+   checks. The checks fail against builds of hxci or the harness that
+   convert in the ANSI code page.
 
 7. **Retries** (DONE 2026-12-19, §14): `.retries` (C) / `retries`
    (Rust), the `FLAKY` status, `--strict`, attempts in `summary.json`,

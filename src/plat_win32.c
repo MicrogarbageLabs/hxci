@@ -14,6 +14,11 @@
 
 #include "plat.h"
 
+#if defined(_MSC_VER)
+#pragma comment(lib, "shell32.lib")
+#endif
+#include <shellapi.h>
+
 /* -- small growable buffer, local to this file --------------------------- */
 
 typedef struct plat_buf_
@@ -253,10 +258,70 @@ static int plat_starts_nocase_(const char *text, const char *prefix)
     return 1;
 }
 
-/* The inherited environment minus stripped/overridden names, plus ours. */
-static char *plat_env_block_(const plat_spawn_opts *popts)
+/*
+ * Text to wide: UTF-8, or the ANSI code page when it is not valid UTF-8
+ * (a depfile written in it, say). len -1 for NUL-terminated text, else
+ * the byte count, NULs included (an environment block). Free it.
+ */
+static wchar_t *plat_widen_(const char *text, int len)
 {
-    char *pstrings = GetEnvironmentStringsA();
+    UINT page = CP_UTF8;
+    int count = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text, len,
+                                    NULL, 0);
+    wchar_t *pwide;
+
+    if (count <= 0)
+    {
+        page = CP_ACP;
+        count = MultiByteToWideChar(CP_ACP, 0, text, len, NULL, 0);
+    }
+    if (count <= 0)
+        return NULL;
+    pwide = (wchar_t *)malloc((size_t)count * sizeof(wchar_t));
+    if (pwide)
+        MultiByteToWideChar(page, 0, text, len, pwide, count);
+    return pwide;
+}
+
+/* Wide to UTF-8, len as for plat_widen_ (in wide characters); free it. */
+static char *plat_narrow_n_(const wchar_t *text, int len)
+{
+    int count = WideCharToMultiByte(CP_UTF8, 0, text, len, NULL, 0, NULL,
+                                    NULL);
+    char *pout;
+
+    if (count <= 0)
+        return NULL;
+    pout = (char *)malloc((size_t)count);
+    if (pout)
+        WideCharToMultiByte(CP_UTF8, 0, text, len, pout, count, NULL, NULL);
+    return pout;
+}
+
+/* The process environment as a UTF-8 block; free it. */
+static char *plat_env_strings_(void)
+{
+    wchar_t *pwide = GetEnvironmentStringsW();
+    const wchar_t *pscan;
+    char *pout;
+
+    if (!pwide)
+        return NULL;
+    for (pscan = pwide; *pscan; pscan += wcslen(pscan) + 1)
+        ;
+    pout = plat_narrow_n_(pwide, (int)(pscan - pwide) + 1);
+    FreeEnvironmentStringsW(pwide);
+    return pout;
+}
+
+/*
+ * The inherited environment minus stripped/overridden names, plus ours, as
+ * a wide block for CREATE_UNICODE_ENVIRONMENT.
+ */
+static wchar_t *plat_env_block_(const plat_spawn_opts *popts)
+{
+    char *pstrings = plat_env_strings_();
+    wchar_t *pwide;
     const char *pscan;
     const char **pentries;
     plat_buf_ block = { NULL, 0, 0 };
@@ -291,9 +356,10 @@ static char *plat_env_block_(const plat_spawn_opts *popts)
         plat_buf_addn_(&block, pentries[i], strlen(pentries[i]) + 1);
     plat_buf_addc_(&block, '\0');
     free((void *)pentries);
-    if (pstrings)
-        FreeEnvironmentStringsA(pstrings);
-    return block.data;
+    free(pstrings);
+    pwide = block.data ? plat_widen_(block.data, (int)block.len + 1) : NULL;
+    free(block.data);
+    return pwide;
 }
 
 /*
@@ -311,16 +377,11 @@ static wchar_t *plat_wide_path_(const char *path)
     DWORD need;
     DWORD len;
     size_t skip;
-    int count;
     int i;
 
-    count = MultiByteToWideChar(CP_ACP, 0, path, -1, NULL, 0);
-    if (count <= 0)
-        return NULL;
-    pwide = (wchar_t *)malloc((size_t)count * sizeof(wchar_t));
+    pwide = plat_widen_(path, -1);
     if (!pwide)
         return NULL;
-    MultiByteToWideChar(CP_ACP, 0, path, -1, pwide, count);
     if (wcsncmp(pwide, prefix, 4) == 0)
         return pwide;
     for (i = 0; pwide[i]; i++)
@@ -376,18 +437,10 @@ static wchar_t *plat_wide_join_(const wchar_t *base, const wchar_t *name)
     return pout;
 }
 
-/* A wide file name in the ANSI code page; free it. */
+/* A wide file name in UTF-8; free it. */
 static char *plat_narrow_(const wchar_t *text)
 {
-    int count = WideCharToMultiByte(CP_ACP, 0, text, -1, NULL, 0, NULL, NULL);
-    char *pout;
-
-    if (count <= 0)
-        return NULL;
-    pout = (char *)malloc((size_t)count);
-    if (pout)
-        WideCharToMultiByte(CP_ACP, 0, text, -1, pout, count, NULL, NULL);
-    return pout;
+    return plat_narrow_n_(text, -1);
 }
 
 static HANDLE plat_open_inheritable_(const char *path, int write)
@@ -413,11 +466,12 @@ plat_proc *plat_spawn(const plat_spawn_opts *popts, char *err,
                       size_t errsize)
 {
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits;
-    STARTUPINFOA startup;
+    STARTUPINFOW startup;
     PROCESS_INFORMATION info;
     plat_buf_ command = { NULL, 0, 0 };
     plat_proc *pproc;
-    char *penv;
+    wchar_t *penv;
+    wchar_t *pcommand;
     char *pexe;
     HANDLE out = INVALID_HANDLE_VALUE;
     HANDLE errh = INVALID_HANDLE_VALUE;
@@ -494,11 +548,14 @@ plat_proc *plat_spawn(const plat_spawn_opts *popts, char *err,
     }
     else
     {
-        created = CreateProcessA(NULL, command.data, NULL, NULL, TRUE,
-                                 CREATE_SUSPENDED, penv, NULL, &startup,
-                                 &info);
+        pcommand = plat_widen_(command.data, -1);
+        created = pcommand &&
+                  CreateProcessW(NULL, pcommand, NULL, NULL, TRUE,
+                                 CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT,
+                                 penv, NULL, &startup, &info);
         if (!created)
-            error = GetLastError();
+            error = pcommand ? GetLastError() : ERROR_NO_UNICODE_TRANSLATION;
+        free(pcommand);
     }
     if (out != INVALID_HANDLE_VALUE)
         CloseHandle(out);
@@ -613,6 +670,48 @@ static BOOL WINAPI plat_ctrl_handler_(DWORD type)
         return TRUE;
     }
     return FALSE;
+}
+
+static UINT plat_console_cp_;
+
+static void plat_restore_console_(void)
+{
+    SetConsoleOutputCP(plat_console_cp_);
+}
+
+void plat_utf8_args(int *pargc, char ***pargv)
+{
+    LPWSTR *pwide;
+    char **pnarrow;
+    int count = 0;
+    int i;
+
+    plat_console_cp_ = GetConsoleOutputCP();
+    if (plat_console_cp_ && plat_console_cp_ != CP_UTF8 &&
+        SetConsoleOutputCP(CP_UTF8))
+        atexit(plat_restore_console_);
+    pwide = CommandLineToArgvW(GetCommandLineW(), &count);
+    if (!pwide)
+        return;
+    pnarrow = (char **)calloc((size_t)count + 1, sizeof(char *));
+    for (i = 0; pnarrow && i < count; i++)
+    {
+        pnarrow[i] = plat_narrow_(pwide[i]);
+        if (!pnarrow[i])
+        {
+            /* Keep the C runtime's argv rather than a partial one. */
+            while (i > 0)
+                free(pnarrow[--i]);
+            free(pnarrow);
+            pnarrow = NULL;
+            break;
+        }
+    }
+    LocalFree(pwide);
+    if (!pnarrow)
+        return;
+    *pargc = count;
+    *pargv = pnarrow;
 }
 
 void plat_catch_interrupt(void)
@@ -872,22 +971,33 @@ int plat_is_executable(const char *path)
 
 int plat_getcwd(char *out, size_t size)
 {
-    DWORD len = GetCurrentDirectoryA((DWORD)size, out);
-    DWORD i;
+    wchar_t wide[4096];
+    DWORD len = GetCurrentDirectoryW(4096, wide);
+    char *pnarrow;
+    size_t i;
 
-    if (len == 0 || len >= size)
+    if (len == 0 || len >= 4096)
         return -1;
-    for (i = 0; i < len; i++)
+    pnarrow = plat_narrow_(wide);
+    if (!pnarrow || strlen(pnarrow) >= size)
     {
-        if (out[i] == '\\')
-            out[i] = '/';
+        free(pnarrow);
+        return -1;
     }
+    for (i = 0; pnarrow[i]; i++)
+        out[i] = pnarrow[i] == '\\' ? '/' : pnarrow[i];
+    out[i] = '\0';
+    free(pnarrow);
     return 0;
 }
 
 int plat_chdir(const char *path)
 {
-    return SetCurrentDirectoryA(path) ? 0 : -1;
+    wchar_t *pwide = plat_widen_(path, -1);
+    BOOL ok = pwide && SetCurrentDirectoryW(pwide);
+
+    free(pwide);
+    return ok ? 0 : -1;
 }
 
 int plat_is_absolute(const char *path)

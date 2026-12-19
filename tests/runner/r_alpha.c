@@ -110,7 +110,7 @@ HXTEST(setup, .outputs = 1)
     FILE *pfile;
 
     snprintf(path, sizeof path, "%s/payload.txt", hxtests_dir());
-    pfile = fopen(path, "w");
+    pfile = hxtests_fopen(path, "w");
     HXREQUIRE(pfile != NULL);
     fputs("from alpha setup\n", pfile);
     fclose(pfile);
@@ -125,7 +125,7 @@ HXTEST(uses_setup, .deps = { "setup" })
     FILE *pfile;
 
     snprintf(path, sizeof path, "%s/payload.txt", hxtests_dep_dir("setup"));
-    pfile = fopen(path, "r");
+    pfile = hxtests_fopen(path, "r");
     HXREQUIRE(pfile != NULL);
     if (!fgets(line, sizeof line, pfile))
         line[0] = '\0';

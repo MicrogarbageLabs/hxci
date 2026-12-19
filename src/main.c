@@ -552,6 +552,7 @@ int main(int argc, char **argv)
     int i;
     int code;
 
+    plat_utf8_args(&argc, &argv);
     main_parse_(&args, argc, argv);
     if (!args.command || strcmp(args.command, "help") == 0)
     {

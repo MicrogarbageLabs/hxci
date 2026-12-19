@@ -12,7 +12,7 @@ HXTEST(needs_alpha, .deps = { "alpha/setup" })
 
     snprintf(path, sizeof path, "%s/payload.txt",
              hxtests_dep_dir("alpha/setup"));
-    pfile = fopen(path, "r");
+    pfile = hxtests_fopen(path, "r");
     HXREQUIRE(pfile != NULL);
     if (!fgets(line, sizeof line, pfile))
         line[0] = '\0';

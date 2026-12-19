@@ -332,6 +332,12 @@ static void plat_on_signal_(int sig)
     plat_interrupted_ = 1;
 }
 
+void plat_utf8_args(int *pargc, char ***pargv)
+{
+    (void)pargc;
+    (void)pargv;
+}
+
 void plat_catch_interrupt(void)
 {
     struct sigaction action;
