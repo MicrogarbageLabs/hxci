@@ -101,6 +101,14 @@ int hxtests_mkdir(const char *path);
 /* A free-form note: an event under hxci, a printed line otherwise. */
 void hxtests_note(const char *fmt, ...);
 
+/*
+ * End this test as skipped, saying why: for a test that cannot run here
+ * (no display, no device). A skip is not a failure; the tests that depend
+ * on it are skipped too. A check that failed before it still fails the
+ * test. Only valid inside a test.
+ */
+void hxtests_skip(const char *fmt, ...);
+
 /* Internal; used by the macros below. */
 void hxtests_register_(hxtests_def *pdef);
 int hxtests_check_(int require, int ok, const char *expr, const char *file,
@@ -334,7 +342,8 @@ enum
     HXTESTS_ST_PENDING_,
     HXTESTS_ST_PASS_,
     HXTESTS_ST_FAIL_,
-    HXTESTS_ST_BLOCKED_
+    HXTESTS_ST_BLOCKED_,
+    HXTESTS_ST_SKIP_
 };
 
 static struct
@@ -354,6 +363,8 @@ static struct
     hxtests_def *current;
     int checks;
     int failed;
+    int skipped;
+    char skip_reason[512];
     double start_ms;
     char dir[HXTESTS_PATH_MAX_];
     char dep_dirs[HXTESTS_MAX_DEPS][HXTESTS_PATH_MAX_];
@@ -1094,6 +1105,20 @@ void hxtests_stop_(void)
     exit(1);
 }
 
+void hxtests_skip(const char *fmt, ...)
+{
+    va_list args;
+
+    if (!hxtests_g_.current)
+        hxtests_fatal_("hxtests_skip outside a test");
+    va_start(args, fmt);
+    vsnprintf(hxtests_g_.skip_reason, sizeof hxtests_g_.skip_reason, fmt,
+              args);
+    va_end(args);
+    hxtests_g_.skipped = 1;
+    longjmp(hxtests_stop_jump_, 1);
+}
+
 void hxtests_note(const char *fmt, ...)
 {
     char text[1024];
@@ -1218,7 +1243,10 @@ static long hxtests_elapsed_ms_(void)
     return (long)(hxtests_now_ms_() - hxtests_g_.start_ms + 0.5);
 }
 
-/* Returns 1 if the test passed. A REQUIRE failure longjmps back here. */
+/*
+ * Returns HXTESTS_ST_PASS_, _FAIL_ or _SKIP_. A REQUIRE failure or a skip
+ * longjmps back here; a check that failed first wins over a skip.
+ */
 static int hxtests_run_one_(hxtests_def *pdef)
 {
     int i;
@@ -1226,13 +1254,17 @@ static int hxtests_run_one_(hxtests_def *pdef)
     hxtests_g_.current = pdef;
     hxtests_g_.checks = 0;
     hxtests_g_.failed = 0;
+    hxtests_g_.skipped = 0;
+    hxtests_g_.skip_reason[0] = '\0';
     hxtests_g_.dir[0] = '\0';
     for (i = 0; i < HXTESTS_MAX_DEPS; i++)
         hxtests_g_.dep_dirs[i][0] = '\0';
     hxtests_g_.start_ms = hxtests_now_ms_();
     if (setjmp(hxtests_stop_jump_) == 0)
         hxtests_g_.current->fn();
-    return hxtests_g_.failed == 0;
+    if (hxtests_g_.failed)
+        return HXTESTS_ST_FAIL_;
+    return hxtests_g_.skipped ? HXTESTS_ST_SKIP_ : HXTESTS_ST_PASS_;
 }
 
 static void hxtests_list_(void)
@@ -1305,7 +1337,7 @@ static int hxtests_run_hxci_(void)
 {
     char id[HXTESTS_ID_MAX_];
     int index;
-    int ok;
+    int st;
 
     hxtests_qualify_(hxtests_g_.suite, hxtests_g_.run_id, id, sizeof id);
     index = hxtests_index_of_(id);
@@ -1315,19 +1347,29 @@ static int hxtests_run_hxci_(void)
         hxtests_g_.mode = HXTESTS_MODE_LOG_;
     hxtests_open_events_();
     hxtests_catch_signals_();
-    ok = hxtests_run_one_(hxtests_g_.tests[index]);
+    st = hxtests_run_one_(hxtests_g_.tests[index]);
     if (hxtests_g_.events)
     {
         fprintf(hxtests_g_.events,
                 "{\"ev\":\"end\",\"status\":\"%s\",\"checks\":%d,"
-                "\"failed\":%d,\"ms\":%ld}\n",
-                ok ? "pass" : "fail", hxtests_g_.checks, hxtests_g_.failed,
-                hxtests_elapsed_ms_());
+                "\"failed\":%d,\"ms\":%ld",
+                st == HXTESTS_ST_PASS_   ? "pass"
+                : st == HXTESTS_ST_SKIP_ ? "skip"
+                                         : "fail",
+                hxtests_g_.checks, hxtests_g_.failed, hxtests_elapsed_ms_());
+        if (st == HXTESTS_ST_SKIP_)
+        {
+            fputs(",\"reason\":", hxtests_g_.events);
+            hxtests_json_str_(hxtests_g_.events, hxtests_g_.skip_reason);
+        }
+        fputs("}\n", hxtests_g_.events);
         fclose(hxtests_g_.events);
         hxtests_g_.events = NULL;
     }
+    else if (st == HXTESTS_ST_SKIP_)
+        printf("skipped: %s\n", hxtests_g_.skip_reason);
     fflush(stdout);
-    return ok ? 0 : 1;
+    return st == HXTESTS_ST_FAIL_ ? 1 : 0;
 }
 
 /* Depth-first: dependencies are placed before the tests that need them. */
@@ -1362,6 +1404,8 @@ static int hxtests_run_standalone_(void)
     int passed = 0;
     int failed = 0;
     int blocked = 0;
+    int skipped = 0;
+    int skip;
     int i;
     int k;
     int dep;
@@ -1403,6 +1447,7 @@ static int hxtests_run_standalone_(void)
         pdef = hxtests_g_.tests[i];
         hxtests_id_of_(pdef, id, sizeof id);
         reason[0] = '\0';
+        skip = 0;
         for (dep = 0; dep < hxtests_dep_count_(pdef) && !reason[0]; dep++)
         {
             hxtests_dep_id_(pdef, dep, dep_id, sizeof dep_id);
@@ -1414,6 +1459,19 @@ static int hxtests_run_standalone_(void)
                 snprintf(reason, sizeof reason, "%s failed", dep_id);
             else if (status[other] == HXTESTS_ST_BLOCKED_)
                 snprintf(reason, sizeof reason, "%s blocked", dep_id);
+            else if (status[other] == HXTESTS_ST_SKIP_)
+            {
+                snprintf(reason, sizeof reason, "%s skipped", dep_id);
+                skip = 1;
+            }
+        }
+        if (skip)
+        {
+            status[i] = HXTESTS_ST_SKIP_;
+            skipped++;
+            printf("SKIP    %s (%s)\n", id, reason);
+            fflush(stdout);
+            continue;
         }
         if (reason[0])
         {
@@ -1423,16 +1481,20 @@ static int hxtests_run_standalone_(void)
             fflush(stdout);
             continue;
         }
-        if (hxtests_run_one_(pdef))
+        status[i] = (char)hxtests_run_one_(pdef);
+        if (status[i] == HXTESTS_ST_SKIP_)
         {
-            status[i] = HXTESTS_ST_PASS_;
+            skipped++;
+            printf("SKIP    %s (%s)\n", id, hxtests_g_.skip_reason);
+        }
+        else if (status[i] == HXTESTS_ST_PASS_)
+        {
             passed++;
             printf("PASS    %s (%d check%s, %ld ms)\n", id, hxtests_g_.checks,
                    hxtests_g_.checks == 1 ? "" : "s", hxtests_elapsed_ms_());
         }
         else
         {
-            status[i] = HXTESTS_ST_FAIL_;
             failed++;
             printf("FAIL    %s (%d of %d checks failed, %ld ms)\n", id,
                    hxtests_g_.failed, hxtests_g_.checks,
@@ -1441,8 +1503,11 @@ static int hxtests_run_standalone_(void)
         fflush(stdout);
     }
     hxtests_g_.current = NULL;
-    printf("hxtests: %d passed, %d failed, %d blocked\n", passed, failed,
+    printf("hxtests: %d passed, %d failed, %d blocked", passed, failed,
            blocked);
+    if (skipped)
+        printf(", %d skipped", skipped);
+    putchar('\n');
     fflush(stdout);
     if (hxtests_g_.events)
         fclose(hxtests_g_.events);

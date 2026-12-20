@@ -23,7 +23,12 @@ typedef enum hx_status
     HX_TIMEOUT,
     HX_ERROR,
     HX_BLOCKED,
+
+    /* The test skipped itself (hxtests_skip), or a dependency did. */
     HX_SKIPPED,
+
+    /* Not started: the run stopped first (--fail-fast, Ctrl+C). */
+    HX_NOT_RUN,
     HX_INTERRUPTED,
     HX_STATUS_COUNT
 } hx_status;

@@ -19,7 +19,7 @@ const char *hx_status_name(hx_status status)
     static const char *const names[HX_STATUS_COUNT] = {
         "pending", "ready",   "running", "pass",    "cached",  "flaky",
         "fail",    "crash",   "timeout", "error",   "blocked", "skipped",
-        "interrupted"
+        "notrun",  "interrupted"
     };
 
     return status < HX_STATUS_COUNT ? names[status] : "?";

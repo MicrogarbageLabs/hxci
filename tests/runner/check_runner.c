@@ -498,7 +498,7 @@ static void cr_selection(void)
                    "cr_ff.txt"),
             1, "--fail-fast");
     ptext = cr_slurp("cr_ff.txt");
-    cr_has(ptext, "hxci: 0 passed, 1 failed, 2 skipped (");
+    cr_has(ptext, "hxci: 0 passed, 1 failed, 2 not run (");
     free(ptext);
 
     cr_exit(cr_run("run --inproc alpha/uses_setup", "cr_inproc.txt"), 0,
@@ -1540,6 +1540,65 @@ static void cr_retries(void)
     cr_clear_flaky();
 }
 
+/* hxtests_skip and the SKIPPED status. */
+static void cr_skip(void)
+{
+    char *ptext;
+
+    cr_exit(cr_run("--config sched.toml run -j 2 --junit cr_skip.xml "
+                   "sched/skip_me sched/needs_skip",
+                   "cr_skip.txt"),
+            0, "skipped tests do not fail the run");
+    ptext = cr_slurp("cr_skip.txt");
+    cr_has(ptext, "SKIP    sched/skip_me (no display here)");
+    cr_has(ptext, "note: looked for a display");
+    cr_has(ptext, "SKIP    sched/needs_skip (sched/skip_me skipped)");
+    cr_has(ptext, "hxci: 0 passed, 2 skipped (");
+    free(ptext);
+    ptext = cr_summary();
+    cr_has(ptext, "{\"id\":\"sched/skip_me\",\"status\":\"skipped\"");
+    cr_has(ptext, "{\"id\":\"sched/needs_skip\",\"status\":\"skipped\"");
+    free(ptext);
+    ptext = cr_slurp("cr_skip.xml");
+    cr_has(ptext, "<skipped message=\"no display here\"/>");
+    cr_has(ptext, "<skipped message=\"sched/skip_me skipped\"/>");
+    free(ptext);
+
+    cr_exit(cr_run("--config sched.toml run sched/skip_after_fail",
+                   "cr_skip2.txt"),
+            1, "a failed check before a skip");
+    ptext = cr_slurp("cr_skip2.txt");
+    cr_has(ptext, "FAIL    sched/skip_after_fail (1 of 1 checks failed");
+    free(ptext);
+
+    /* A skip does not stop a --fail-fast run. */
+    cr_exit(cr_run("--config sched.toml run --fail-fast -j 1 sched/skip_me "
+                   "sched/free_x",
+                   "cr_skip3.txt"),
+            0, "--fail-fast and a skip");
+    ptext = cr_slurp("cr_skip3.txt");
+    cr_has(ptext, "PASS    sched/free_x");
+    free(ptext);
+
+    /* A skip is not cached: the next run tries again. */
+    cr_run("--config sched_cache.toml --temp cr_skipc run sched/skip_me",
+           "cr_skipc1.txt");
+    cr_run("--config sched_cache.toml --temp cr_skipc run sched/skip_me",
+           "cr_skipc2.txt");
+    ptext = cr_slurp("cr_skipc2.txt");
+    cr_has(ptext, "SKIP    sched/skip_me");
+    free(ptext);
+
+    /* On its own. */
+    cr_exit(cr_sh(CR_SCHED " skip_me needs_skip", "cr_skip4.txt"), 0,
+            "standalone skips");
+    ptext = cr_slurp("cr_skip4.txt");
+    cr_has(ptext, "SKIP    sched/skip_me (no display here)");
+    cr_has(ptext, "SKIP    sched/needs_skip (sched/skip_me skipped)");
+    cr_has(ptext, "hxtests: 0 passed, 0 failed, 0 blocked, 2 skipped");
+    free(ptext);
+}
+
 /* keep_runs = 3 in hxci.toml. */
 static void cr_retention(void)
 {
@@ -1678,6 +1737,7 @@ int main(void)
     cr_long_paths();
     cr_utf8();
     cr_retries();
+    cr_skip();
     cr_retention();
     printf("check_runner: %d of %d checks passed\n", cr_count - cr_failures,
            cr_count);

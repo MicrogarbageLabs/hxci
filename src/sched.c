@@ -46,6 +46,8 @@ typedef struct sched_end
 {
     int seen;
     int passed;
+    int skipped;
+    char *reason;
     int checks;
     int failed;
 } sched_end;
@@ -118,6 +120,11 @@ static void sched_read_events_(hx_test *ptest, const char *path,
             status = hx_json_str(pevent, "status");
             pend->seen = 1;
             pend->passed = status && strcmp(status, "pass") == 0;
+            pend->skipped = status && strcmp(status, "skip") == 0;
+            free(pend->reason);
+            pend->reason = hx_strdup(hx_json_str(pevent, "reason")
+                                         ? hx_json_str(pevent, "reason")
+                                         : "skipped");
             pend->checks = (int)hx_json_num(pevent, "checks", 0);
             pend->failed = (int)hx_json_num(pevent, "failed", 0);
         }
@@ -162,6 +169,12 @@ static void sched_classify_(hx_test *ptest, const plat_exit *presult,
         pend->passed)
     {
         ptest->status = HX_PASS;
+    }
+    else if (!presult->signaled && presult->code == 0 && pend->seen &&
+             pend->skipped)
+    {
+        ptest->status = HX_SKIPPED;
+        ptest->detail = hx_strdup(pend->reason);
     }
     else if (!presult->signaled && presult->code == 1 && pend->seen &&
              !pend->passed)
@@ -327,7 +340,8 @@ static void sched_attempt_(hx_sched *psched, hx_test *ptest,
     {
         sched_classify_(ptest, &result, &end);
     }
-    if (ptest->status != HX_PASS)
+    free(end.reason);
+    if (ptest->status != HX_PASS && ptest->status != HX_SKIPPED)
         sched_log_tail_(ptest, log_path);
 
     /* Drop the NULL and this attempt's HXCI_EVENTS. */
@@ -485,6 +499,8 @@ static const char *sched_label_(hx_status status)
         return "ERROR  ";
     case HX_BLOCKED:
         return "BLOCKED";
+    case HX_SKIPPED:
+        return "SKIP   ";
     case HX_INTERRUPTED:
         return "STOPPED";
     default:
@@ -506,6 +522,8 @@ static const char *sched_verb_(hx_status status)
         return "could not run";
     case HX_BLOCKED:
         return "blocked";
+    case HX_SKIPPED:
+        return "skipped";
     case HX_INTERRUPTED:
         return "was interrupted";
     default:
@@ -529,7 +547,8 @@ static void sched_print_(const hx_sched *psched, const hx_test *ptest)
         fprintf(pout, "%s %s (%ld ms)\n", sched_label_(ptest->status),
                 ptest->id, ptest->ms);
     else if (ptest->status == HX_BLOCKED || ptest->status == HX_TIMEOUT ||
-             ptest->status == HX_INTERRUPTED || ptest->status == HX_CACHED)
+             ptest->status == HX_INTERRUPTED || ptest->status == HX_CACHED ||
+             ptest->status == HX_SKIPPED)
         fprintf(pout, "%s %s (%s)\n", sched_label_(ptest->status), ptest->id,
                 ptest->detail ? ptest->detail : "");
     else
@@ -571,6 +590,8 @@ static void sched_resolve_(hx_sched *psched, hx_test *ptest)
     psched->counts[ptest->status]++;
 }
 
+/* The dependents of a test that did not pass: blocked, or skipped after a
+ * skip. */
 static void sched_block_(hx_sched *psched, const hx_test *pcause)
 {
     hx_test *pdependent;
@@ -581,7 +602,8 @@ static void sched_block_(hx_sched *psched, const hx_test *pcause)
         pdependent = &psched->graph->tests[pcause->dependents[i]];
         if (!pdependent->selected || pdependent->status != HX_PENDING)
             continue;
-        pdependent->status = HX_BLOCKED;
+        pdependent->status =
+            pcause->status == HX_SKIPPED ? HX_SKIPPED : HX_BLOCKED;
         pdependent->detail =
             hx_printf("%s %s", pcause->id, sched_verb_(pcause->status));
         sched_resolve_(psched, pdependent);
@@ -604,7 +626,7 @@ static void sched_stop_(hx_sched *psched)
         if (ptest->selected &&
             (ptest->status == HX_PENDING || ptest->status == HX_READY))
         {
-            ptest->status = HX_SKIPPED;
+            ptest->status = HX_NOT_RUN;
             sched_resolve_(psched, ptest);
         }
     }
@@ -652,7 +674,8 @@ static void sched_finish_(hx_sched *psched, hx_test *ptest)
     else
     {
         sched_block_(psched, ptest);
-        if (psched->opts->fail_fast || ptest->status == HX_INTERRUPTED)
+        if ((psched->opts->fail_fast && ptest->status != HX_SKIPPED) ||
+            ptest->status == HX_INTERRUPTED)
             sched_stop_(psched);
     }
     plat_cond_broadcast(psched->cond);
@@ -1012,7 +1035,8 @@ static void sched_tally_add_(sched_tally *ptally, const hx_test *ptest)
     ptally->ms += ptest->ms;
     if (ptest->status == HX_FAIL)
         ptally->failures++;
-    else if (ptest->status == HX_BLOCKED || ptest->status == HX_SKIPPED)
+    else if (ptest->status == HX_BLOCKED || ptest->status == HX_SKIPPED ||
+             ptest->status == HX_NOT_RUN)
         ptally->skipped++;
     else if (ptest->status != HX_PASS && ptest->status != HX_CACHED &&
              ptest->status != HX_FLAKY)
@@ -1067,7 +1091,8 @@ static void sched_junit_case_(FILE *pfile, const hx_test *ptest)
         return;
     }
     fputs(">\n", pfile);
-    if (ptest->status == HX_BLOCKED || ptest->status == HX_SKIPPED)
+    if (ptest->status == HX_BLOCKED || ptest->status == HX_SKIPPED ||
+        ptest->status == HX_NOT_RUN)
     {
         fputs("      <skipped message=\"", pfile);
         sched_xml_(pfile, ptest->detail ? ptest->detail : "skipped");
@@ -1166,7 +1191,7 @@ static void sched_print_summary_(const hx_sched *psched, long ms, int jobs)
         { HX_CRASH, "crashed" },
         { HX_TIMEOUT, "timed out" }, { HX_ERROR, "could not run" },
         { HX_BLOCKED, "blocked" },  { HX_SKIPPED, "skipped" },
-        { HX_INTERRUPTED, "interrupted" }
+        { HX_NOT_RUN, "not run" },  { HX_INTERRUPTED, "interrupted" }
     };
     FILE *pout = psched->pout;
     size_t i;
@@ -1311,7 +1336,7 @@ int hx_sched_run(hx_graph *pgraph, const hx_run *prun,
     else if (popts->strict && sched.counts[HX_FLAKY])
         code = 1;
     else if (sched.counts[HX_PASS] + sched.counts[HX_CACHED] +
-                 sched.counts[HX_FLAKY] ==
+                 sched.counts[HX_FLAKY] + sched.counts[HX_SKIPPED] ==
              selected)
         code = 0;
     else

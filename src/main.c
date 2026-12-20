@@ -314,7 +314,8 @@ static const char *main_dot_colour_(const char *status)
         return "#dcefd8";
     if (strcmp(status, "flaky") == 0)
         return "#f6d58e";
-    if (strcmp(status, "blocked") == 0 || strcmp(status, "skipped") == 0)
+    if (strcmp(status, "blocked") == 0 || strcmp(status, "skipped") == 0 ||
+        strcmp(status, "notrun") == 0)
         return "#dddddd";
     return "#f4a6a0";
 }

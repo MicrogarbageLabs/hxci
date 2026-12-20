@@ -74,6 +74,8 @@ Non-goals:
 | impact graph | Source files → test binaries, built from compiler dependency files. |
 | run | One `hxci run` invocation; owns one run directory. |
 | blocked | A test that did not run because one of its dependencies failed, was blocked, or timed out. |
+| skipped | A test that ended itself with `hxtests_skip` because it cannot run here (no display, no device), or one that depends on a skipped test. Not a failure. |
+| not run | A test that never started because the run stopped first (`--fail-fast`, Ctrl+C). |
 
 ---
 
@@ -148,7 +150,11 @@ is the executable name without `.exe` and a leading `run_tests_`.
 
 Asserts: `HXCHECK`, `HXCHECK_EQ_INT`, `_NE_INT`, `_EQ_UINT`, `_EQ_STR`,
 `_EQ_MEM`, `_NEAR`, and the same set as `HXREQUIRE*`. `hxtests_note(fmt,
-...)` reports free-form text.
+...)` reports free-form text. `hxtests_skip(fmt, ...)` ends the test as
+skipped, with the formatted text as the reason: for a test that cannot
+run on this machine, so that it says so instead of passing with nothing
+checked. A check that failed before it still fails the test. (C only for
+now; the Rust harness has no skip yet.)
 
 Record fields (all optional except name and function):
 
@@ -311,6 +317,8 @@ so `printf` from the code under test can never corrupt it:
 {"ev":"end","status":"fail","checks":3,"failed":1}
 ```
 
+`status` is `pass`, `fail` or `skip`; a skip adds `"reason"` and exits 0.
+
 Standalone output (one line per test, failures printed above their line):
 
 ```
@@ -320,6 +328,9 @@ BLOCKED net/net_reconnect (net/net_roundtrip failed)
 BLOCKED net/uses_fixture (cfixtures/net_init is in another binary: run under hxci)
 hxtests: 4 passed, 1 failed, 2 blocked
 ```
+
+A skip prints `SKIP    net/on_device (no device here)`, and the last line
+gains `, N skipped` when there were any.
 
 Test code opens files in `hxtests_dir()` and `hxtests_dep_dir()` with
 `hxtests_fopen(path, mode)` and makes folders there with
@@ -392,6 +403,8 @@ threads. Each worker launches one child process and waits for it.
    become ready.
    On **fail / crash / timeout**: mark all transitive dependents
    **blocked**; they never run.
+   On **skip**: mark all transitive dependents **skipped**, naming the
+   test that skipped.
 5. Repeat until the queue and the workers are empty.
 
 Workers keep one mutex and condition variable: a worker takes a ready
@@ -623,8 +636,9 @@ calls no git command.
 
 ## 10. Result cache
 
-Built in milestone 4. A test is skipped as `cached` when its key
-matches an earlier pass. The key is the SHA-256 of these lines:
+Built in milestone 4. A test is not run but reported `cached` when its
+key matches an earlier pass. A skip is never stored: whether a test can
+run depends on the machine, which the key does not cover. The key is the SHA-256 of these lines:
 
 ```
 hxci-key 1
@@ -699,9 +713,9 @@ Selectors: a test id (`net/net_roundtrip`), a bare name (in any suite),
 a suite (`net/`), or a glob (`net/*trip*`, matched against the id). A
 selector that matches nothing is an error.
 
-Exit codes: `0` all selected tests passed, were cached or were flaky;
-`1` any test failed, crashed, timed out, could not run, was blocked or
-skipped, or was flaky under `--strict`; `2`
+Exit codes: `0` all selected tests passed, were cached, were flaky or
+were skipped; `1` any test failed, crashed, timed out, could not run, was
+blocked or not run, or was flaky under `--strict`; `2`
 configuration, graph, or internal error, or the `--junit` file could not
 be written; `130` interrupted.
 
@@ -715,15 +729,17 @@ object a line, in discovery order: `id`, `status`, `ms`, `start_ms` and
 
 JUnit: one `<testsuite>` per suite. FAIL is `<failure>`; CRASH, TIMEOUT,
 ERROR and STOPPED are `<error type="crash|timeout|error|interrupted">`;
-BLOCKED and skipped tests are `<skipped>`; FLAKY is a passing
+BLOCKED, SKIP and not-run tests are `<skipped>` (a skip's message is
+its reason); FLAKY is a passing
 `<testcase>` holding `<flakyFailure type="fail|crash|timeout">` with the
 first failure. The report lines (asserts,
 notes, log tail) are the element's text. Characters XML 1.0 cannot hold
 are dropped.
 
 Console output: one line per finished test (`PASS`, `CACHED`, `FLAKY`,
-`FAIL`, `CRASH`, `TIMEOUT`, `ERROR`, `BLOCKED`, `STOPPED`) with
-duration; `CACHED  net/net_init (passed in run <name>, 14 ms)` names the
+`SKIP`, `FAIL`, `CRASH`, `TIMEOUT`, `ERROR`, `BLOCKED`, `STOPPED`) with
+duration; `SKIP    gpu/h264 (no display)` gives the test's reason, and
+its notes follow; `CACHED  net/net_init (passed in run <name>, 14 ms)` names the
 run whose pass it reused, and `FLAKY   net/roundtrip (passed on attempt
 2 of 3, 85 ms)` is followed by how attempt 1 failed. A test that failed
 every attempt says so: `(1 of 3 checks failed; failed all 3 attempts)`.
@@ -858,6 +874,12 @@ and break mode behaves like print.
    standalone runs do not retry. `check_runner` 367 checks (299 without
    Rust); the retry, no-cache-for-flaky and `--strict` checks each fail
    against a build with that rule removed.
+
+8. **Skips** (DONE 2026-12-20): `hxtests_skip(fmt, ...)` in the C
+   harness, the `skip` end status, `SKIP` (not a failure, dependents
+   skipped too, never cached, does not stop `--fail-fast`); the old
+   "skipped" for tests a stopped run never started is now `not run`
+   (`notrun` in `summary.json`). `check_runner` 403 checks.
 
 The runner itself is written in C (it must build wherever the C harness
 does, with no extra toolchain).

@@ -135,7 +135,7 @@ static char *manage_results_(const char *root, const char *name)
                   { "fail", "failed" },       { "crash", "crashed" },
                   { "timeout", "timed out" }, { "error", "could not run" },
                   { "blocked", "blocked" },   { "skipped", "skipped" },
-                  { "interrupted", "interrupted" } };
+                  { "notrun", "not run" },    { "interrupted", "interrupted" } };
     const hx_json *pcounts;
     hx_json *pdoc;
     hx_buf text = { NULL, 0, 0 };

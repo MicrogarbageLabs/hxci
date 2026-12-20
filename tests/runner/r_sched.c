@@ -217,6 +217,27 @@ HXTEST(crash_once, .retries = 1)
     HXCHECK(1);
 }
 
+/* hxtests_skip: not a failure; its dependents are skipped too. */
+HXTEST(skip_me)
+{
+    HXCHECK(1);
+    hxtests_note("looked for a display");
+    hxtests_skip("no %s here", "display");
+    HXCHECK(0); /* not reached */
+}
+
+HXTEST(needs_skip, .deps = { "skip_me" })
+{
+    HXCHECK(0);
+}
+
+/* A check that failed before the skip still fails the test. */
+HXTEST(skip_after_fail)
+{
+    HXCHECK(0);
+    hxtests_skip("too late");
+}
+
 /* JUnit escaping. */
 HXTEST(xml_fail)
 {
