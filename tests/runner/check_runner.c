@@ -1042,7 +1042,10 @@ static void cr_rust(void)
 
     cr_exit(cr_sh(CR_RS, "cr_rs_all.txt"), 1, "rust standalone");
     ptext = cr_slurp("cr_rs_all.txt");
-    cr_has(ptext, "hxtests: 7 passed, 4 failed, 2 blocked");
+    cr_has(ptext, "hxtests: 7 passed, 5 failed, 2 blocked, 2 skipped");
+    cr_has(ptext, "SKIP    rs/skips (no display here)");
+    cr_has(ptext, "SKIP    rs/needs_skip (rs/skips skipped)");
+    cr_has(ptext, "FAIL    rs/skip_after_fail (1 of 1 checks failed");
     cr_has(ptext, "rs.rs:18: check failed: 1 + 1 == 3 [2 vs 3]");
     cr_has(ptext, "FAIL    rs/fails (1 of 3 checks failed");
     cr_has(ptext, "require failed: 2 == 3 [2 vs 3]");
@@ -1089,7 +1092,11 @@ static void cr_rust(void)
     cr_has(ptext, "BLOCKED rs/after_fail (rs/fails failed)");
     cr_has(ptext, "note: hello 42");
     cr_has(ptext, "FLAKY   rs/flaky_rs (passed on attempt 2 of 2");
-    cr_has(ptext, "hxci: 8 passed, 1 flaky, 4 failed, 1 blocked (");
+    cr_has(ptext, "SKIP    rs/skips (no display here)");
+    cr_has(ptext, "note: looked for a display");
+    cr_has(ptext, "SKIP    rs/needs_skip (rs/skips skipped)");
+    cr_has(ptext, "FAIL    rs/skip_after_fail (1 of 1 checks failed");
+    cr_has(ptext, "hxci: 8 passed, 1 flaky, 5 failed, 1 blocked, 2 skipped (");
     free(ptext);
 
     cr_exit(cr_run("--config rust.toml run rscrash/", "cr_rs_crash.txt"), 1,
@@ -1112,6 +1119,14 @@ static void cr_rust(void)
     ptext = cr_slurp("cr_rs_c3.txt");
     cr_has(ptext, "CACHED  rs/writes");
     cr_has(ptext, "CACHED  rs/reads");
+    free(ptext);
+
+    /* A Rust skip alone under hxci does not fail the run. */
+    cr_exit(cr_run("--config rust.toml run rs/skips rs/needs_skip",
+                   "cr_rs_skip.txt"),
+            0, "hxci, Rust skips");
+    ptext = cr_summary();
+    cr_has(ptext, "{\"id\":\"rs/skips\",\"status\":\"skipped\"");
     free(ptext);
 }
 

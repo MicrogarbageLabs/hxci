@@ -1,7 +1,7 @@
 //! run_tests_rs: Rust tests for hxci's self-test (tests/runner/check_runner.c
 //! knows what each one does). The suite name, "rs", comes from the binary.
 
-use hxtests::{check, check_eq, check_ne, check_near, hxtest, note, require, require_eq};
+use hxtests::{check, check_eq, check_ne, check_near, hxtest, note, require, require_eq, skip};
 use std::fs;
 
 #[hxtest]
@@ -100,6 +100,26 @@ fn flaky_rs() {
 fn undeclared_dep_dir() {
     let _ = hxtests::dep_dir("passes");
     check!(false);
+}
+
+/// skip! is not a failure; its dependents are skipped too.
+#[hxtest]
+fn skips() {
+    check!(true);
+    note!("looked for a display");
+    skip!("no {} here", "display");
+}
+
+#[hxtest(deps = ["skips"])]
+fn needs_skip() {
+    check!(false);
+}
+
+/// A check that failed before the skip still fails the test.
+#[hxtest]
+fn skip_after_fail() {
+    check!(false);
+    skip!("too late");
 }
 
 hxtests::main!();

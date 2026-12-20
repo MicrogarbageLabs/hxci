@@ -153,8 +153,8 @@ Asserts: `HXCHECK`, `HXCHECK_EQ_INT`, `_NE_INT`, `_EQ_UINT`, `_EQ_STR`,
 ...)` reports free-form text. `hxtests_skip(fmt, ...)` ends the test as
 skipped, with the formatted text as the reason: for a test that cannot
 run on this machine, so that it says so instead of passing with nothing
-checked. A check that failed before it still fails the test. (C only for
-now; the Rust harness has no skip yet.)
+checked. A check that failed before it still fails the test. Rust:
+`skip!`.
 
 Record fields (all optional except name and function):
 
@@ -213,14 +213,15 @@ Options are those of the C table: `deps = [..]`, `timeout_ms`, `slots`,
 argument-taking functions are compile errors. Asserts: `check!`,
 `check_eq!`, `check_ne!`, `check_near!` record and carry on; the
 `require*` forms end the test. `check_eq!` takes anything `PartialEq +
-Debug` and shows both values. `note!` works like `format!`.
-`hxtests::dir()` and `hxtests::dep_dir()` return `PathBuf`s.
+Debug` and shows both values. `note!` works like `format!`, and so does
+`skip!`, which ends the test as skipped with that reason (as
+`hxtests_skip` does in C). `hxtests::dir()` and `hxtests::dep_dir()` return `PathBuf`s.
 
 Panics: a panic that escapes the test fails it, reported at the panic's
 own location as `file:line: panicked: <message>` (event kind `panic`);
 a panic the test catches itself does not. The usual panic message still
-goes to stderr. `require!` ends a test by unwinding with its own payload
-through `resume_unwind`, which bypasses the panic hook.
+goes to stderr. `require!` and `skip!` end a test by unwinding with their
+own payload through `resume_unwind`, which bypasses the panic hook.
 
 No dependencies (the design first named `linkme`; fetching crates is a
 download, and a harness's dependencies land on every user). The
@@ -876,10 +877,10 @@ and break mode behaves like print.
    against a build with that rule removed.
 
 8. **Skips** (DONE 2026-12-20): `hxtests_skip(fmt, ...)` in the C
-   harness, the `skip` end status, `SKIP` (not a failure, dependents
+   harness and `skip!` in Rust, the `skip` end status, `SKIP` (not a failure, dependents
    skipped too, never cached, does not stop `--fail-fast`); the old
    "skipped" for tests a stopped run never started is now `not run`
-   (`notrun` in `summary.json`). `check_runner` 403 checks.
+   (`notrun` in `summary.json`). `check_runner` 412 checks.
 
 The runner itself is written in C (it must build wherever the C harness
 does, with no extra toolchain).

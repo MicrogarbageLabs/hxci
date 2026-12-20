@@ -27,7 +27,8 @@
 //!
 //! `check!` family: record a failure and carry on. `require!` family:
 //! record a failure and end the test. A panic that escapes the test also
-//! fails it; a panic the test catches itself does not.
+//! fails it; a panic the test catches itself does not. `skip!` ends a test
+//! that cannot run here (no display, no device) as skipped, not passed.
 //!
 //! No dependencies. Tests are registered before `main` by a pointer in the
 //! platform's constructor section (`.init_array`, `.CRT$XCU`, `.ctors` or
@@ -184,6 +185,18 @@ macro_rules! require_near {
 macro_rules! note {
     ($($arg:tt)*) => {
         $crate::__private::note(::std::format!($($arg)*))
+    };
+}
+
+/// Ends the test as skipped, formatted like `format!` for the reason: for a
+/// test that cannot run on this machine, so it says so instead of passing
+/// with nothing checked. Not a failure; the tests that depend on it are
+/// skipped too. A check that failed before it still fails the test.
+/// Panics outside a test.
+#[macro_export]
+macro_rules! skip {
+    ($($arg:tt)*) => {
+        $crate::__private::skip(::std::format!($($arg)*))
     };
 }
 
@@ -352,6 +365,7 @@ struct State {
     current: Option<&'static Test>,
     checks: u32,
     failed: u32,
+    skip: Option<String>,
     dir: Option<PathBuf>,
 }
 
@@ -370,6 +384,7 @@ static STATE: Mutex<State> = Mutex::new(State {
     current: None,
     checks: 0,
     failed: 0,
+    skip: None,
     dir: None,
 });
 
@@ -378,7 +393,8 @@ fn lock() -> std::sync::MutexGuard<'static, State> {
     STATE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// The payload `require!` unwinds with; not a panic of the test's own.
+/// The payload `require!` and `skip!` unwind with; not a panic of the
+/// test's own.
 struct Stop;
 
 thread_local! {
@@ -744,6 +760,17 @@ pub mod __private {
         process::exit(1);
     }
 
+    pub fn skip(reason: String) -> ! {
+        let mut state = lock();
+        if state.current.is_none() {
+            drop(state);
+            panic!("hxtests::skip! called outside a test");
+        }
+        state.skip = Some(reason);
+        drop(state);
+        panic::resume_unwind(Box::new(Stop));
+    }
+
     pub fn note(message: String) {
         let mut state = lock();
         if state.mode == Mode::Log && state.events.is_some() {
@@ -956,14 +983,25 @@ impl Registry {
     }
 }
 
-/// Runs one test; returns whether it passed. A `require!` failure or an
-/// escaping panic ends it.
-fn run_one(registry: &Registry, test: &'static Test) -> (bool, u32, u32, u128) {
+/// How a test ended.
+struct Outcome {
+    status: Status,
+    checks: u32,
+    failed: u32,
+    ms: u128,
+    /// Why it skipped.
+    reason: String,
+}
+
+/// Runs one test. A `require!` failure, a `skip!` or an escaping panic
+/// ends it; a check that failed before a skip wins over it.
+fn run_one(registry: &Registry, test: &'static Test) -> Outcome {
     {
         let mut state = lock();
         state.current = Some(test);
         state.checks = 0;
         state.failed = 0;
+        state.skip = None;
         state.dir = None;
     }
     set_crash_id(&registry.id(test));
@@ -982,9 +1020,23 @@ fn run_one(registry: &Registry, test: &'static Test) -> (bool, u32, u32, u128) {
             record_panic(&expr, &file, line);
         }
     }
-    let elapsed = start.elapsed().as_millis();
-    let state = lock();
-    (state.failed == 0, state.checks, state.failed, elapsed)
+    let ms = start.elapsed().as_millis();
+    let mut state = lock();
+    let reason = state.skip.take();
+    let status = if state.failed > 0 {
+        Status::Fail
+    } else if reason.is_some() {
+        Status::Skip
+    } else {
+        Status::Pass
+    };
+    Outcome {
+        status,
+        checks: state.checks,
+        failed: state.failed,
+        ms,
+        reason: reason.unwrap_or_default(),
+    }
 }
 
 fn record_panic(expr: &str, file: &str, line: u32) {
@@ -1060,22 +1112,35 @@ fn run_hxci(registry: &Registry, run_id: &str) -> i32 {
     }
     open_events();
     crash::catch();
-    let (ok, checks, failed, ms) = run_one(registry, registry.tests[index]);
+    let out = run_one(registry, registry.tests[index]);
     let mut state = lock();
-    let line = format!(
-        "{{\"ev\":\"end\",\"status\":\"{}\",\"checks\":{},\"failed\":{},\"ms\":{}}}\n",
-        if ok { "pass" } else { "fail" },
-        checks,
-        failed,
-        ms
+    let mut line = format!(
+        "{{\"ev\":\"end\",\"status\":\"{}\",\"checks\":{},\"failed\":{},\"ms\":{}",
+        match out.status {
+            Status::Pass => "pass",
+            Status::Skip => "skip",
+            _ => "fail",
+        },
+        out.checks,
+        out.failed,
+        out.ms
     );
-    write_event(&mut state, &line);
+    if out.status == Status::Skip {
+        line.push_str(",\"reason\":");
+        json_str(&mut line, Some(&out.reason));
+    }
+    line.push_str("}\n");
+    if state.events.is_some() {
+        write_event(&mut state, &line);
+    } else if out.status == Status::Skip {
+        println!("skipped: {}", out.reason);
+    }
     state.events = None;
     let _ = std::io::stdout().flush();
-    if ok {
-        0
-    } else {
+    if out.status == Status::Fail {
         1
+    } else {
+        0
     }
 }
 
@@ -1099,6 +1164,7 @@ enum Status {
     Pass,
     Fail,
     Blocked,
+    Skip,
 }
 
 fn run_standalone(registry: &Registry, ids: &[String]) -> i32 {
@@ -1124,11 +1190,12 @@ fn run_standalone(registry: &Registry, ids: &[String]) -> i32 {
     open_events();
     crash::catch();
     let mut status = vec![Status::Pending; registry.tests.len()];
-    let (mut passed, mut failed, mut blocked) = (0, 0, 0);
+    let (mut passed, mut failed, mut blocked, mut skipped) = (0, 0, 0, 0);
     for index in sequence {
         let test = registry.tests[index];
         let id = registry.id(test);
         let mut reason = None;
+        let mut skip = false;
         for dep in test.deps {
             let dep_id = registry.dep_id(test, dep);
             reason = match registry.index_of(&dep_id) {
@@ -1137,11 +1204,22 @@ fn run_standalone(registry: &Registry, ids: &[String]) -> i32 {
                 Some(other) if status[other] == Status::Blocked => {
                     Some(format!("{} blocked", dep_id))
                 }
+                Some(other) if status[other] == Status::Skip => {
+                    skip = true;
+                    Some(format!("{} skipped", dep_id))
+                }
                 _ => None,
             };
             if reason.is_some() {
                 break;
             }
+        }
+        if let (true, Some(reason)) = (skip, &reason) {
+            status[index] = Status::Skip;
+            skipped += 1;
+            println!("SKIP    {} ({})", id, reason);
+            let _ = std::io::stdout().flush();
+            continue;
         }
         if let Some(reason) = reason {
             status[index] = Status::Blocked;
@@ -1150,26 +1228,42 @@ fn run_standalone(registry: &Registry, ids: &[String]) -> i32 {
             let _ = std::io::stdout().flush();
             continue;
         }
-        let (ok, checks, fails, ms) = run_one(registry, test);
-        if ok {
-            status[index] = Status::Pass;
-            passed += 1;
-            println!(
-                "PASS    {} ({} check{}, {} ms)",
-                id,
-                checks,
-                if checks == 1 { "" } else { "s" },
-                ms
-            );
-        } else {
-            status[index] = Status::Fail;
-            failed += 1;
-            println!("FAIL    {} ({} of {} checks failed, {} ms)", id, fails, checks, ms);
+        let out = run_one(registry, test);
+        status[index] = out.status;
+        match out.status {
+            Status::Pass => {
+                passed += 1;
+                println!(
+                    "PASS    {} ({} check{}, {} ms)",
+                    id,
+                    out.checks,
+                    if out.checks == 1 { "" } else { "s" },
+                    out.ms
+                );
+            }
+            Status::Skip => {
+                skipped += 1;
+                println!("SKIP    {} ({})", id, out.reason);
+            }
+            _ => {
+                failed += 1;
+                println!(
+                    "FAIL    {} ({} of {} checks failed, {} ms)",
+                    id, out.failed, out.checks, out.ms
+                );
+            }
         }
         let _ = std::io::stdout().flush();
     }
     lock().current = None;
-    println!("hxtests: {} passed, {} failed, {} blocked", passed, failed, blocked);
+    if skipped > 0 {
+        println!(
+            "hxtests: {} passed, {} failed, {} blocked, {} skipped",
+            passed, failed, blocked, skipped
+        );
+    } else {
+        println!("hxtests: {} passed, {} failed, {} blocked", passed, failed, blocked);
+    }
     let _ = std::io::stdout().flush();
     if failed > 0 || blocked > 0 {
         1
