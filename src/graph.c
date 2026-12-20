@@ -586,6 +586,7 @@ void hx_graph_discover(hx_graph *pgraph, const hx_config *pconfig,
     char message[128];
     char *pcache_path;
     char *pcache_text = NULL;
+    const char *version;
     char *ptext;
     int cap = 0;
     int i;
@@ -627,6 +628,13 @@ void hx_graph_discover(hx_graph *pgraph, const hx_config *pconfig,
         free(pcache_path);
         if (pcache_text)
             pcache = hx_json_parse(pcache_text, message, sizeof message);
+        version = pcache ? hx_json_str(pcache, "hxci") : NULL;
+        if (pcache && (!version || strcmp(version, HXCI_VERSION) != 0))
+        {
+            /* Written by another hxci version: list every binary again. */
+            hx_json_free(pcache);
+            pcache = NULL;
+        }
     }
     pgraph->nbins = paths.count;
     pgraph->bins =

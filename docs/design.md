@@ -564,7 +564,9 @@ As in git, a binary whose mtime is within 2 s of when `graph.json` was
 written is "racily clean" and is re-hashed anyway, so a rebuild inside
 one timestamp tick is not missed. The merged test graph is validated
 (unique ids, known dependencies, no cycles) on every run; this is
-cheap. The graph cache is used even with `cache = false`.
+cheap. The graph cache is used even with `cache = false`. `graph.json`
+records the hxci version that wrote it, and a file from any other
+version is ignored, so every binary is listed again after an upgrade.
 
 **Impact graph** (milestone 4). Only `affected` and `run --affected`
 look at depfiles; a plain `run` or `list` never does. The depfiles of
@@ -768,7 +770,7 @@ macOS (clang) and Cygwin (Cygwin's own gcc and Rust, the
 `x86_64-pc-cygwin` target), and `build.ps1` on Windows (MinGW gcc and
 MSVC builds of hxci, Rust from the runner: the MSVC target), on every
 push and pull request. Every job has Rust and git, so the Rust, libtest,
-`--since` and `.gitignore` checks run too: 85 harness and 380 runner
+`--since` and `.gitignore` checks run too: 85 harness and 385 runner
 checks in every job (83 harness checks for the MSVC build).
 
 Each job also runs `tests/debugger/`: a C and a Rust test with one

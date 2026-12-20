@@ -653,6 +653,7 @@ static void cr_cache(void)
     char path[256];
     char moved[256];
     char *ptext;
+    char *pfound;
 
     cr_exit(cr_run(CR_CACHE "run beta/needs_alpha", "cr_c1.txt"), 0,
             "cache: first run");
@@ -731,6 +732,27 @@ static void cr_cache(void)
     cr_touch_binary("run_tests_beta" CR_EXE);
     cr_exit(cr_run(CR_CACHE "list", "cr_c9.txt"), 0, "cache: list again");
     ptext = cr_slurp("cr_c9.txt");
+    cr_has(ptext, "beta/plain");
+    cr_lacks(ptext, "pla1n");
+    free(ptext);
+
+    /* Discovery: graph.json from another hxci version is not used. */
+    cr_that(cr_patch("cr_cache/hxci_temp/cache/graph.json",
+                     "\\\"name\\\":\\\"plain\\\"",
+                     "\\\"name\\\":\\\"pla1n\\\""),
+            "graph.json holds the beta listing again", NULL);
+    ptext = cr_slurp("cr_cache/hxci_temp/cache/graph.json");
+    pfound = strstr(ptext, "\"hxci\":\"");
+    cr_that(pfound != NULL, "graph.json records the hxci version", NULL);
+    if (pfound)
+    {
+        pfound[8] = 'x';
+        cr_write_bin("cr_cache/hxci_temp/cache/graph.json", ptext);
+    }
+    free(ptext);
+    cr_exit(cr_run(CR_CACHE "list", "cr_c10.txt"), 0,
+            "cache: list after a version change");
+    ptext = cr_slurp("cr_c10.txt");
     cr_has(ptext, "beta/plain");
     cr_lacks(ptext, "pla1n");
     free(ptext);
