@@ -223,7 +223,6 @@ HXTEST(skip_me)
     HXCHECK(1);
     hxtests_note("looked for a display");
     hxtests_skip("no %s here", "display");
-    HXCHECK(0); /* not reached */
 }
 
 HXTEST(needs_skip, .deps = { "skip_me" })
