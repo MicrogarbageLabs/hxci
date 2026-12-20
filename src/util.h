@@ -6,7 +6,7 @@
 #include <stddef.h>
 #include <stdio.h>
 
-#define HXCI_VERSION "0.7"
+#define HXCI_VERSION "0.8"
 #define HXCI_PROTOCOL 1
 
 #if defined(__MINGW_PRINTF_FORMAT)

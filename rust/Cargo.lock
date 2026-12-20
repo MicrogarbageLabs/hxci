@@ -4,18 +4,18 @@ version = 3
 
 [[package]]
 name = "hxtests"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "hxtests-macros",
 ]
 
 [[package]]
 name = "hxtests-fixtures"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "hxtests",
 ]
 
 [[package]]
 name = "hxtests-macros"
-version = "0.7.0"
+version = "0.8.0"
