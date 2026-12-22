@@ -69,6 +69,34 @@ jobs:
         shell: powershell
         run: .\tests\debugger\check_break.ps1
 
+  # MSYS2's UCRT64 gcc and Rust (x86_64-pc-windows-gnu), which hxui, hxide and hxmix
+  # build with, through build.ps1: their bin directory goes first on PATH, where
+  # build.ps1 looks for gcc and cargo. The windows job's gcc is the runner's own.
+  ucrt64:
+    name: Windows MSYS2 UCRT64 (gcc, Rust)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        id: msys2
+        with:
+          msystem: UCRT64
+          update: false
+          install: mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-rust
+      - name: Versions
+        shell: powershell
+        run: |
+          $env:PATH = "${{ steps.msys2.outputs.msys2-location }}\ucrt64\bin;" + $env:PATH
+          (Get-Command gcc).Source
+          gcc --version
+          (Get-Command cargo).Source
+          rustc -vV
+      - name: Build and self-test
+        shell: powershell
+        run: |
+          $env:PATH = "${{ steps.msys2.outputs.msys2-location }}\ucrt64\bin;" + $env:PATH
+          .\build.ps1 -NoMsvc
+
   # Cygwin's own gcc and Rust (the x86_64-pc-cygwin target), through
   # build.sh: hxci's POSIX layer on a Windows kernel, and the .ctors
   # registration path of the Rust harness.
