@@ -265,6 +265,7 @@ static int sched_from_cache_(hx_sched *psched, hx_test *ptest,
 }
 
 static const char *sched_verb_(hx_status status);
+static void sched_event_retry_(const hx_sched *psched, const hx_test *ptest);
 
 /* Retries are for failures of the test itself, not of hxci or the user. */
 static int sched_retryable_(hx_status status)
@@ -426,6 +427,10 @@ static void sched_execute_(hx_sched *psched, hx_test *ptest)
             ptest->attempts > ptest->retries)
             break;
 
+        plat_mutex_lock(psched->mutex);
+        sched_event_retry_(psched, ptest);
+        plat_mutex_unlock(psched->mutex);
+
         /* Keep how the first attempt failed; try again. */
         if (ptest->attempts == 1)
         {
@@ -538,6 +543,120 @@ static int sched_ran_(hx_status status)
            status == HX_INTERRUPTED;
 }
 
+/* {"pass":N,...,"interrupted":N}; all zero when counts is NULL. */
+static void sched_write_counts_(FILE *pfile, const int *counts)
+{
+    int i;
+
+    fputc('{', pfile);
+    for (i = HX_PASS; i <= HX_INTERRUPTED; i++)
+        fprintf(pfile, "%s\"%s\":%d", i == HX_PASS ? "" : ",",
+                hx_status_name((hx_status)i), counts ? counts[i] : 0);
+    fputc('}', pfile);
+}
+
+/* A test's fields as summary.json has them, without the braces. */
+static void sched_write_test_(const hx_sched *psched, FILE *pfile,
+                              const hx_test *ptest)
+{
+    int k;
+
+    fputs("\"id\":", pfile);
+    hx_json_write_str(pfile, ptest->id);
+    fprintf(pfile, ",\"status\":\"%s\",\"ms\":%ld",
+            hx_status_name(ptest->status), ptest->ms);
+    if (sched_ran_(ptest->status))
+        fprintf(pfile, ",\"start_ms\":%ld,\"end_ms\":%ld", ptest->start_ms,
+                ptest->end_ms);
+    else
+        fputs(",\"start_ms\":null,\"end_ms\":null", pfile);
+    fputs(",\"detail\":", pfile);
+    hx_json_write_str(pfile, ptest->detail);
+    fputs(",\"suite\":", pfile);
+    hx_json_write_str(pfile, ptest->suite);
+    fputs(",\"name\":", pfile);
+    hx_json_write_str(pfile, ptest->name);
+    fputs(",\"file\":", pfile);
+    hx_json_write_str(pfile, ptest->file);
+    fprintf(pfile, ",\"line\":%d,\"binary\":", ptest->line);
+    hx_json_write_str(pfile, psched->graph->bins[ptest->binary].path);
+    fprintf(pfile, ",\"attempts\":%d,\"slots\":%d,\"lock\":",
+            ptest->attempts, ptest->taken);
+    hx_json_write_str(pfile, ptest->lock);
+    fputs(",\"key\":", pfile);
+    hx_json_write_str(pfile, ptest->key);
+    fputs(",\"report\":[", pfile);
+    for (k = 0; k < ptest->report.count; k++)
+    {
+        if (k)
+            fputc(',', pfile);
+        hx_json_write_str(pfile, (const char *)ptest->report.items[k]);
+    }
+    fputc(']', pfile);
+}
+
+/* -- --events, always under the mutex ------------------------------------ */
+
+/* Milliseconds since the run started. */
+static long sched_event_t_(const hx_sched *psched)
+{
+    return (long)(plat_now_ms() - psched->started + 0.5);
+}
+
+static void sched_event_start_(const hx_sched *psched, const hx_test *ptest)
+{
+    FILE *pfile = psched->opts->events;
+
+    if (!pfile)
+        return;
+    fprintf(pfile, "{\"ev\":\"start\",\"t\":%ld,\"id\":",
+            sched_event_t_(psched));
+    hx_json_write_str(pfile, ptest->id);
+    fprintf(pfile, ",\"slots\":%d}\n", ptest->taken);
+    fflush(pfile);
+}
+
+/* An attempt that failed and is tried again; attempt is the next one. */
+static void sched_event_retry_(const hx_sched *psched, const hx_test *ptest)
+{
+    FILE *pfile = psched->opts->events;
+
+    if (!pfile)
+        return;
+    fprintf(pfile, "{\"ev\":\"retry\",\"t\":%ld,\"id\":",
+            sched_event_t_(psched));
+    hx_json_write_str(pfile, ptest->id);
+    fprintf(pfile, ",\"attempt\":%d,\"of\":%d,\"status\":\"%s\",\"detail\":",
+            ptest->attempts + 1, ptest->retries + 1,
+            hx_status_name(ptest->status));
+    hx_json_write_str(pfile, ptest->detail);
+    fputs("}\n", pfile);
+    fflush(pfile);
+}
+
+/* A test's result: the same fields as in summary.json. */
+static void sched_event_end_(const hx_sched *psched, const hx_test *ptest)
+{
+    FILE *pfile = psched->opts->events;
+
+    if (!pfile)
+        return;
+    fprintf(pfile, "{\"ev\":\"end\",\"t\":%ld,", sched_event_t_(psched));
+    sched_write_test_(psched, pfile, ptest);
+    fputs("}\n", pfile);
+    fflush(pfile);
+}
+
+void hx_sched_event_done(FILE *pfile, long ms, int code, const int *counts)
+{
+    fprintf(pfile, "{\"ev\":\"done\",\"t\":%ld,\"ms\":%ld,\"exit\":%d,"
+                   "\"counts\":",
+            ms, ms, code);
+    sched_write_counts_(pfile, counts);
+    fputs("}\n", pfile);
+    fflush(pfile);
+}
+
 static void sched_print_(const hx_sched *psched, const hx_test *ptest)
 {
     FILE *pout = psched->pout;
@@ -608,6 +727,7 @@ static void sched_block_(hx_sched *psched, const hx_test *pcause)
             hx_printf("%s %s", pcause->id, sched_verb_(pcause->status));
         sched_resolve_(psched, pdependent);
         sched_print_(psched, pdependent);
+        sched_event_end_(psched, pdependent);
         sched_block_(psched, pdependent);
     }
 }
@@ -628,6 +748,7 @@ static void sched_stop_(hx_sched *psched)
         {
             ptest->status = HX_NOT_RUN;
             sched_resolve_(psched, ptest);
+            sched_event_end_(psched, ptest);
         }
     }
 }
@@ -660,6 +781,7 @@ static void sched_finish_(hx_sched *psched, hx_test *ptest)
     }
     sched_resolve_(psched, ptest);
     sched_print_(psched, ptest);
+    sched_event_end_(psched, ptest);
     if (ptest->status == HX_PASS || ptest->status == HX_CACHED ||
         ptest->status == HX_FLAKY)
     {
@@ -730,6 +852,7 @@ static void sched_worker_(void *parg)
             continue;
         }
         ptest->status = HX_RUNNING;
+        sched_event_start_(psched, ptest);
         plat_mutex_unlock(psched->mutex);
         sched_execute_(psched, ptest);
         plat_mutex_lock(psched->mutex);
@@ -934,56 +1057,24 @@ static void sched_write_summary_(const hx_sched *psched, FILE *pfile, long ms,
     const hx_test *ptest;
     int first = 1;
     int i;
-    int k;
 
     fprintf(pfile, "{\"hxci\":\"%s\",\"run\":", HXCI_VERSION);
     hx_json_write_str(pfile, psched->run->name);
     fputs(",\"dir\":", pfile);
     hx_json_write_str(pfile, psched->run->dir);
-    fprintf(pfile, ",\"jobs\":%d,\"ms\":%ld,\"exit\":%d,\"counts\":{", jobs,
+    fprintf(pfile, ",\"jobs\":%d,\"ms\":%ld,\"exit\":%d,\"counts\":", jobs,
             ms, code);
-    for (i = HX_PASS; i <= HX_INTERRUPTED; i++)
-        fprintf(pfile, "%s\"%s\":%d", i == HX_PASS ? "" : ",",
-                hx_status_name((hx_status)i), psched->counts[i]);
-    fputs("},\"tests\":[", pfile);
+    sched_write_counts_(pfile, psched->counts);
+    fputs(",\"tests\":[", pfile);
     for (i = 0; i < pgraph->ntests; i++)
     {
         ptest = &pgraph->tests[i];
         if (!ptest->selected)
             continue;
-        fputs(first ? "\n{\"id\":" : ",\n{\"id\":", pfile);
+        fputs(first ? "\n{" : ",\n{", pfile);
         first = 0;
-        hx_json_write_str(pfile, ptest->id);
-        fprintf(pfile, ",\"status\":\"%s\",\"ms\":%ld",
-                hx_status_name(ptest->status), ptest->ms);
-        if (sched_ran_(ptest->status))
-            fprintf(pfile, ",\"start_ms\":%ld,\"end_ms\":%ld", ptest->start_ms,
-                    ptest->end_ms);
-        else
-            fputs(",\"start_ms\":null,\"end_ms\":null", pfile);
-        fputs(",\"detail\":", pfile);
-        hx_json_write_str(pfile, ptest->detail);
-        fputs(",\"suite\":", pfile);
-        hx_json_write_str(pfile, ptest->suite);
-        fputs(",\"name\":", pfile);
-        hx_json_write_str(pfile, ptest->name);
-        fputs(",\"file\":", pfile);
-        hx_json_write_str(pfile, ptest->file);
-        fprintf(pfile, ",\"line\":%d,\"binary\":", ptest->line);
-        hx_json_write_str(pfile, pgraph->bins[ptest->binary].path);
-        fprintf(pfile, ",\"attempts\":%d,\"slots\":%d,\"lock\":",
-                ptest->attempts, ptest->taken);
-        hx_json_write_str(pfile, ptest->lock);
-        fputs(",\"key\":", pfile);
-        hx_json_write_str(pfile, ptest->key);
-        fputs(",\"report\":[", pfile);
-        for (k = 0; k < ptest->report.count; k++)
-        {
-            if (k)
-                fputc(',', pfile);
-            hx_json_write_str(pfile, (const char *)ptest->report.items[k]);
-        }
-        fputs("]}", pfile);
+        sched_write_test_(psched, pfile, ptest);
+        fputc('}', pfile);
     }
     fputs("]}\n", pfile);
 }
@@ -1260,7 +1351,36 @@ static int sched_report_(hx_sched *psched, long ms, int jobs, int code)
         sched_write_summary_(psched, stdout, ms, jobs, code);
         fflush(stdout);
     }
+    if (popts->events)
+        hx_sched_event_done(popts->events, ms, code, psched->counts);
     return code;
+}
+
+/* The first --events line: the run, and every selected test in order. */
+static void sched_event_run_(const hx_sched *psched, int jobs)
+{
+    const hx_graph *pgraph = psched->graph;
+    FILE *pfile = psched->opts->events;
+    int first = 1;
+    int i;
+
+    fprintf(pfile, "{\"ev\":\"run\",\"t\":0,\"hxci\":\"%s\",\"run\":",
+            HXCI_VERSION);
+    hx_json_write_str(pfile, psched->run->name);
+    fputs(",\"dir\":", pfile);
+    hx_json_write_str(pfile, psched->run->dir);
+    fprintf(pfile, ",\"jobs\":%d,\"tests\":[", jobs);
+    for (i = 0; i < pgraph->ntests; i++)
+    {
+        if (!pgraph->tests[i].selected)
+            continue;
+        if (!first)
+            fputc(',', pfile);
+        first = 0;
+        hx_json_write_str(pfile, pgraph->tests[i].id);
+    }
+    fputs("]}\n", pfile);
+    fflush(pfile);
 }
 
 int hx_sched_run(hx_graph *pgraph, const hx_run *prun,
@@ -1315,6 +1435,8 @@ int hx_sched_run(hx_graph *pgraph, const hx_run *prun,
     pworkers =
         (plat_thread **)hx_calloc((size_t)threads, sizeof(plat_thread *));
     sched.started = plat_now_ms();
+    if (popts->events)
+        sched_event_run_(&sched, threads);
     for (i = 0; i < threads; i++)
     {
         pworkers[i] = plat_thread_start(sched_worker_, &sched);

@@ -1615,6 +1615,92 @@ static void cr_skip(void)
 }
 
 /* keep_runs = 3 in hxci.toml. */
+/* Whether a comes before b in text (both present). */
+static int cr_in_order(const char *text, const char *a, const char *b)
+{
+    const char *pa = strstr(text, a);
+    const char *pb = strstr(text, b);
+
+    return pa && pb && pa < pb;
+}
+
+#define CR_EV_RUN "{\"ev\":\"run\",\"t\":0,\"hxci\":\""
+#define CR_EV_NONE "{\"ev\":\"done\",\"t\":0,\"ms\":0,\"exit\":0,"
+
+static void cr_events(void)
+{
+    char *ptext;
+    const char *plast;
+
+    /* A failure, what it blocks, and a pass. */
+    cr_exit(cr_run("run -j 2 --events cr_ev.jsonl alpha/after_fail "
+                   "beta/plain",
+                   "cr_ev.txt"),
+            1, "--events");
+    ptext = cr_slurp("cr_ev.jsonl");
+    cr_that(strncmp(ptext, CR_EV_RUN, sizeof CR_EV_RUN - 1) == 0,
+            "--events starts with the run", ptext);
+    cr_has(ptext, "\"tests\":[\"alpha/fails\",\"alpha/after_fail\","
+                  "\"beta/plain\"]}\n");
+    cr_has(ptext, "{\"ev\":\"start\",\"t\":");
+    cr_has(ptext, "\"id\":\"alpha/fails\",\"slots\":1}\n");
+    cr_has(ptext, "\"id\":\"alpha/fails\",\"status\":\"fail\",");
+    cr_has(ptext, "\"id\":\"alpha/after_fail\",\"status\":\"blocked\",");
+    cr_has(ptext, "\"id\":\"beta/plain\",\"status\":\"pass\",");
+    cr_has(ptext, "check failed: 1 + 1 == 3");
+    cr_lacks(ptext, "\"id\":\"alpha/after_fail\",\"slots\"");   /* never started */
+    cr_that(cr_in_order(ptext, "\"id\":\"alpha/fails\",\"slots\"",
+                        "\"id\":\"alpha/fails\",\"status\""),
+            "--events: start before end", ptext);
+    cr_that(cr_in_order(ptext, "\"id\":\"alpha/fails\",\"status\"",
+                        "\"id\":\"alpha/after_fail\",\"status\""),
+            "--events: blocked after its cause", ptext);
+    plast = strstr(ptext, "{\"ev\":\"done\",");
+    cr_that(plast && strchr(plast, '\n') && !strchr(plast, '\n')[1],
+            "--events ends with done", ptext);
+    cr_has(ptext, "\"exit\":1,\"counts\":{\"pass\":1,\"cached\":0,"
+                  "\"flaky\":0,\"fail\":1,");
+    free(ptext);
+
+    /* A retry, then a flaky pass. */
+    cr_clear_flaky();
+    cr_exit(cr_run("--config sched.toml run --events cr_ev_retry.jsonl "
+                   "sched/flaky_ok",
+                   "cr_ev_retry.txt"),
+            0, "--events with a retry");
+    ptext = cr_slurp("cr_ev_retry.jsonl");
+    cr_has(ptext, "{\"ev\":\"retry\",\"t\":");
+    cr_has(ptext, "\"id\":\"sched/flaky_ok\",\"attempt\":2,\"of\":2,"
+                  "\"status\":\"fail\",\"detail\":\"1 of 1 checks failed");
+    cr_has(ptext, "\"id\":\"sched/flaky_ok\",\"status\":\"flaky\",");
+    cr_has(ptext, "\"exit\":0,");
+    free(ptext);
+
+    /* Nothing affected: only done. */
+    cr_write("cr_changed.txt", "src/other.c\n");
+    cr_exit(cr_run("--config impact.toml run --affected --changed "
+                   "cr_changed.txt --events cr_ev_none.jsonl",
+                   "cr_ev_none.txt"),
+            0, "--events, nothing affected");
+    ptext = cr_slurp("cr_ev_none.jsonl");
+    cr_that(strncmp(ptext, CR_EV_NONE, sizeof CR_EV_NONE - 1) == 0,
+            "--events, nothing affected: done", ptext);
+    free(ptext);
+
+    cr_exit(cr_run("run --events no_such_dir/x.jsonl beta/plain",
+                   "cr_ev_bad.txt"),
+            2, "--events into a missing directory");
+    ptext = cr_slurp("cr_ev_bad.txt");
+    cr_has(ptext, "cannot write");
+    cr_lacks(ptext, "PASS    beta/plain");
+    free(ptext);
+    cr_exit(cr_run("list --events cr_ev_list.jsonl", "cr_ev_list.txt"), 2,
+            "--events with list");
+    ptext = cr_slurp("cr_ev_list.txt");
+    cr_has(ptext, "--events goes with run");
+    free(ptext);
+}
+
 static void cr_retention(void)
 {
     char names[4][128];
@@ -1753,6 +1839,7 @@ int main(void)
     cr_utf8();
     cr_retries();
     cr_skip();
+    cr_events();
     cr_retention();
     printf("check_runner: %d of %d checks passed\n", cr_count - cr_failures,
            cr_count);

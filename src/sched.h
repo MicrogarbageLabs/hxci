@@ -6,6 +6,8 @@
 #ifndef HXCI_SCHED_H
 #define HXCI_SCHED_H
 
+#include <stdio.h>
+
 #include "graph.h"
 #include "runs.h"
 
@@ -27,6 +29,10 @@ typedef struct hx_sched_opts
     /* Summary JSON to stdout; the per-test lines go to stderr instead. */
     int json;
 
+    /* --events: progress as JSON lines while the run goes, or NULL.
+     * Opened by the caller; each line is flushed as it is written. */
+    FILE *events;
+
     /* The result cache directory, or NULL for none; with cache_read 0
      * passes are stored but nothing is taken from it (--no-cache). */
     const char *cache_dir;
@@ -45,5 +51,9 @@ typedef struct hx_sched_opts
  */
 int hx_sched_run(hx_graph *pgraph, const hx_run *prun,
                  const hx_sched_opts *popts);
+
+/* The last --events line, {"ev":"done",...}; hx_sched_run writes it, and
+ * so does a run --affected that found nothing to run (counts NULL). */
+void hx_sched_event_done(FILE *pfile, long ms, int code, const int *counts);
 
 #endif

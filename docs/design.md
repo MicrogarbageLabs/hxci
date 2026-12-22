@@ -701,6 +701,7 @@ hxci run [selector...]            run selection + dependencies
     --assert <mode>               override assert mode
     --junit <file>                also write JUnit XML
     --json                        summary JSON to stdout, lines to stderr
+    --events <file>               progress as JSON lines while the run goes
     --fail-fast                   stop scheduling after first failure
     --strict                      a FLAKY test fails the run
 hxci affected [--since <rev> | --changed <file>] [selector...]
@@ -727,6 +728,35 @@ object a line, in discovery order: `id`, `status`, `ms`, `start_ms` and
 `suite`, `name`, `file`, `line`, `binary`, `attempts`, `slots`, `lock`,
 `key` and `report`
 (the lines printed under a result that is not a pass).
+
+Events (`--events FILE`, for a CI server or dashboard that shows a run
+while it goes): one JSON object a line, each flushed as it is written, so
+the file can be followed from another process. Every line has `ev` and
+`t`, milliseconds since the run started:
+
+```json
+{"ev":"run","t":0,"hxci":"0.8","run":"20261221-...","dir":"...","jobs":2,"tests":["alpha/fails","alpha/after_fail","beta/plain"]}
+{"ev":"start","t":0,"id":"alpha/fails","slots":1}
+{"ev":"retry","t":40,"id":"sched/flaky_ok","attempt":2,"of":2,"status":"fail","detail":"1 of 1 checks failed"}
+{"ev":"end","t":6,"id":"alpha/fails","status":"fail","ms":6,...}
+{"ev":"done","t":6,"ms":6,"exit":1,"counts":{"pass":1,...}}
+```
+
+- `run` comes first and names every selected test, in `summary.json`'s
+  order.
+- `start`: a worker took the test. A cached test starts too, and ends
+  `cached` at once.
+- `retry`: an attempt failed (`status`, `detail`) and the test runs again
+  as attempt `attempt` of `of`.
+- `end`: every selected test gets exactly one, with the same fields as its
+  entry in `summary.json`. Blocked, skipped-by-dependency and not-run
+  tests end without starting.
+- `done` comes last, with the exit code and counts of `summary.json`. A
+  `run --affected` that finds nothing to run writes only `done`.
+
+The file is opened (and emptied) before anything runs, so a path that
+cannot be written is exit 2 with no run started. `--events` goes with
+`run`, not with `--inproc`.
 
 JUnit: one `<testsuite>` per suite. FAIL is `<failure>`; CRASH, TIMEOUT,
 ERROR and STOPPED are `<error type="crash|timeout|error|interrupted">`;
@@ -774,6 +804,7 @@ A CI server, nightly script, or git hook needs only:
 1. Build the test binaries.
 2. `hxci run --junit results.xml --temp <job-specific path>` (or with
    `--affected --since <base>` for pre-merge).
+   Add `--events <file>` to follow the run while it goes.
 3. Use the exit code and JUnit file; archive the run directory on
    failure.
 
@@ -881,6 +912,11 @@ and break mode behaves like print.
    skipped too, never cached, does not stop `--fail-fast`); the old
    "skipped" for tests a stopped run never started is now `not run`
    (`notrun` in `summary.json`). `check_runner` 412 checks.
+
+9. **Progress events** (DONE 2026-12-21): `--events FILE` (§11): `run`,
+   `start`, `retry`, `end` and `done` lines as they happen, for a CI
+   server's live view; `end` shares `summary.json`'s fields through one
+   writer. `check_runner` 438 checks.
 
 The runner itself is written in C (it must build wherever the C harness
 does, with no extra toolchain).

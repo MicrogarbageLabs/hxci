@@ -20,6 +20,7 @@ typedef struct hx_args
     const char *temp;
     const char *assert_mode;
     const char *junit;
+    const char *events;
     const char *since;
     const char *changed;
     int json;
@@ -76,6 +77,8 @@ static void main_usage_(void)
         "  --junit FILE        also write the results as JUnit XML\n"
         "  --json              results as JSON on stdout; the per-test\n"
         "                      lines go to stderr\n"
+        "  --events FILE       progress as JSON lines while the run goes:\n"
+        "                      run, start, retry, end per test, done\n"
         "  --no-cache          run every test, even those with a stored pass\n"
         "  --affected          run only tests that changed files affect\n"
         "  --since REV         changed files: git diff REV plus untracked\n"
@@ -166,6 +169,10 @@ static void main_parse_(hx_args *pargs, int argc, char **argv)
         else if ((pvalue = main_value_(argc, argv, &i, "--junit")) != NULL)
         {
             pargs->junit = pvalue;
+        }
+        else if ((pvalue = main_value_(argc, argv, &i, "--events")) != NULL)
+        {
+            pargs->events = pvalue;
         }
         else if (strcmp(parg, "--json") == 0)
         {
@@ -545,6 +552,7 @@ int main(int argc, char **argv)
     char *proot;
     char *ptmp;
     char *pjunit = NULL;
+    char *pevents = NULL;
     char *pchanged = NULL;
     char *pcache;
     int keep_runs;
@@ -586,6 +594,8 @@ int main(int argc, char **argv)
         hx_die("--since and --changed go with affected or run --affected");
     if (args.since && args.changed)
         hx_die("give --since or --changed, not both");
+    if (args.events && (strcmp(args.command, "run") != 0 || args.inproc))
+        hx_die("--events goes with run (not --inproc)");
     srand((unsigned)plat_wall_ms() ^ (unsigned)plat_pid());
     if (plat_getcwd(cwd, sizeof cwd) != 0)
         hx_die("cannot read the current directory");
@@ -623,6 +633,14 @@ int main(int argc, char **argv)
     }
     if (args.changed)
         pchanged = hx_path_abs(cwd, args.changed);
+    if (args.events)
+    {
+        /* Opened now, before any run starts, so a bad path fails at once. */
+        pevents = hx_path_abs(cwd, args.events);
+        opts.events = plat_fopen(pevents, "wb");
+        if (!opts.events)
+            hx_die("cannot write %s", pevents);
+    }
 
     proot = hx_path_join(ptemp_parent, "hxci_temp");
     ptmp = hx_path_join(proot, "tmp");
@@ -700,6 +718,11 @@ int main(int argc, char **argv)
         {
             printf("hxci: no tests affected by %d changed file%s\n", nfiles,
                    nfiles == 1 ? "" : "s");
+            if (opts.events)
+            {
+                hx_sched_event_done(opts.events, 0, 0, NULL);
+                fclose(opts.events);
+            }
             return 0;
         }
         hx_graph_close(&graph);
@@ -711,6 +734,8 @@ int main(int argc, char **argv)
     hx_run_start(&run, proot, keep_runs);
     plat_catch_interrupt();
     code = hx_sched_run(&graph, &run, &opts);
+    if (opts.events)
+        fclose(opts.events);
     hx_run_finish(&run);
     if (opts.cache_dir)
         hx_cache_trim(pcache, (long long)config.cache_max_mb * 1024 * 1024,
@@ -720,6 +745,7 @@ int main(int argc, char **argv)
     free(proot);
     free(ptmp);
     free(pjunit);
+    free(pevents);
     free(pchanged);
     free(pcache);
     return code;
