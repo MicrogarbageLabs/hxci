@@ -30,7 +30,7 @@ jobs:
             cc: clang
             debugger: lldb
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Versions
         run: |
           ${{ matrix.cc }} --version
@@ -55,7 +55,7 @@ jobs:
     name: Windows (MinGW gcc, MSVC, Rust)
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Versions
         shell: powershell
         run: |
@@ -76,7 +76,7 @@ jobs:
     name: Windows MSYS2 UCRT64 (gcc, Rust)
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: msys2/setup-msys2@v2
         id: msys2
         with:
@@ -110,7 +110,7 @@ jobs:
       - name: No CRLF in the checkout
         shell: powershell
         run: git config --global core.autocrlf false
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: cygwin/cygwin-install-action@v4
         with:
           packages: gcc-core git cargo rustc gdb
