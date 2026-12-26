@@ -42,7 +42,7 @@ jobs:
         run: ./build.sh
       - name: Install gdb
         if: matrix.debugger == 'gdb'
-        run: sudo apt-get install -y gdb
+        run: sudo apt-get update && sudo apt-get install -y gdb
       - name: Break mode under ${{ matrix.debugger }}
         run: |
           mkdir -p build/debugger
