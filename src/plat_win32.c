@@ -601,6 +601,9 @@ int plat_wait(plat_proc *pproc, long timeout_ms, plat_exit *pexit)
     memset(pexit, 0, sizeof *pexit);
     for (;;)
     {
+        /* Look once before the deadline counts, so timeout 0 polls. */
+        if (WaitForSingleObject(pproc->process, 0) == WAIT_OBJECT_0)
+            break;
         slice = 50;
         if (timeout_ms >= 0)
         {
